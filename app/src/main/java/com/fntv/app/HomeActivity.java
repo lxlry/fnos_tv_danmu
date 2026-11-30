@@ -1311,7 +1311,7 @@ public class HomeActivity extends AppCompatActivity {
         return true;
     }
 
-    /** 顶栏以下放一张完整的 16:9，避免海报被顶栏挡住或只露出一半。 */
+    /** 顶栏以下放一张 16:9。整块再下移一截，继续观看和我的媒体跟着往下。 */
     private int bannerHeight() {
         int space = panelMovies != null && panelMovies.getHeight() > 0
                 ? panelMovies.getHeight()
@@ -1710,6 +1710,7 @@ public class HomeActivity extends AppCompatActivity {
             lp.leftMargin = -savedMoviesPad[0];
             lp.rightMargin = -savedMoviesPad[2];
         }
+        lp.topMargin = dp(56);
         frame.setLayoutParams(lp);
         frame.setTag("home_hero");
         frame.setFocusable(true);
