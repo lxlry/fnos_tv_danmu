@@ -1311,7 +1311,7 @@ public class HomeActivity extends AppCompatActivity {
         return true;
     }
 
-    /** 顶栏以下放一张 16:9。整块再下移一截，继续观看和我的媒体跟着往下。 */
+    /** 顶栏以下放一张 16:9。整块下移一截，图片再向上伸出同样的距离盖住顶栏。 */
     private int bannerHeight() {
         int space = panelMovies != null && panelMovies.getHeight() > 0
                 ? panelMovies.getHeight()
@@ -1378,14 +1378,24 @@ public class HomeActivity extends AppCompatActivity {
                 heroRoot.getLayoutParams().height = height;
                 heroRoot.requestLayout();
             }
-            if (heroPager != null && heroPager.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-                FrameLayout.LayoutParams pagerLp = (FrameLayout.LayoutParams) heroPager.getLayoutParams();
-                if (pagerLp.topMargin != 0) {
-                    pagerLp.topMargin = 0;
-                    heroPager.requestLayout();
-                }
-            }
+            placeHeroImage(height);
         });
+    }
+
+    /** 整块下移的距离。图片用同样的距离向上伸出，继续观看和我的媒体留在下移后的位置。 */
+    private int heroBleed() {
+        return dp(56);
+    }
+
+    private void placeHeroImage(int heroHeight) {
+        if (heroPager == null || !(heroPager.getLayoutParams() instanceof FrameLayout.LayoutParams)) return;
+        FrameLayout.LayoutParams pagerLp = (FrameLayout.LayoutParams) heroPager.getLayoutParams();
+        int bleed = heroBleed();
+        int imageHeight = Math.max(heroHeight, 0) + bleed;
+        if (pagerLp.topMargin == -bleed && pagerLp.height == imageHeight) return;
+        pagerLp.topMargin = -bleed;
+        pagerLp.height = imageHeight;
+        heroPager.requestLayout();
     }
 
     private int homeCanvasColor() {
@@ -1710,7 +1720,9 @@ public class HomeActivity extends AppCompatActivity {
             lp.leftMargin = -savedMoviesPad[0];
             lp.rightMargin = -savedMoviesPad[2];
         }
-        lp.topMargin = dp(56);
+        lp.topMargin = heroBleed();
+        frame.setClipChildren(false);
+        frame.setClipToPadding(false);
         frame.setLayoutParams(lp);
         frame.setTag("home_hero");
         frame.setFocusable(true);
@@ -1726,8 +1738,8 @@ public class HomeActivity extends AppCompatActivity {
         frame.setBackgroundColor(color(R.color.bg_poster));
         heroPager = new HeroPager(this);
         FrameLayout.LayoutParams pagerLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        pagerLp.topMargin = 0;
+                ViewGroup.LayoutParams.MATCH_PARENT, bannerHeight() + heroBleed());
+        pagerLp.topMargin = -heroBleed();
         heroPager.setLayoutParams(pagerLp);
         heroPager.setListener(new HeroPager.Listener() {
             @Override
