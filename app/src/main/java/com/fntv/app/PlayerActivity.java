@@ -1346,24 +1346,13 @@ public class PlayerActivity extends AppCompatActivity {
         }
     }
 
-    /** 这一集从哪开始。换集时进度条还停在上一集，不能拿那个位置来算。 */
-    private long playbackOpenMs() {
-        if (progressHeld || seekTs > 0) return withIntro(Math.max(0, seekTs));
-        long pos = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
-        return withIntro(pos);
-    }
-
     private void beginPlayback(String url, boolean hls, int chunked) {
         OkHttpExoDataSource.setChunkedMode(chunked);
         useHls = hls;
         savedPlaybackUrl = url;
         if (progressHeld) introSkipped = false;
-        long start = playbackOpenMs();
-        com.google.android.exoplayer2.source.MediaSource source = buildMediaSource(url, useHls);
-        if (start > 1500) player.setMediaSource(source, start);
-        else player.setMediaSource(source);
-        Log.d(TAG, (onlinePlayback ? "在线" : "本地") + (useHls ? "播放器: HLS " : "播放器: 渐进式 ")
-                + url + " start=" + start);
+        player.setMediaSource(buildMediaSource(url, useHls));
+        Log.d(TAG, (onlinePlayback ? "在线" : "本地") + (useHls ? "播放器: HLS " : "播放器: 渐进式 ") + url);
         player.prepare(); player.setPlayWhenReady(true);
         Log.d(TAG, "startPlayback: parentGuid=" + parentGuid + " episodeLoaded=" + (episodeManager != null && episodeManager.isLoaded()) + " loadingEp=" + (episodeManager != null && episodeManager.isLoading()));
         if (parentGuid != null && !parentGuid.isEmpty() && episodeManager != null && !episodeManager.isLoaded() && !episodeManager.isLoading())
@@ -2504,7 +2493,11 @@ public class PlayerActivity extends AppCompatActivity {
         pendingOutroSkip = null;
     }
 
-    /** 片头只在当前这一集已经开始播、并且还没过设定点时跳一次。 */
+    /**
+     * 片头只在当前这一集可以本地定位时跳一次。
+     * 时间轴还没出来时不要 seek，否则会每隔一会儿把缓冲清掉。
+     * 也不改走服务端转码，转码速度经常追不上播放。
+     */
     private void maybeSkipIntro() {
         if (introSkipped || player == null || progressHeld) return;
         int state = player.getPlaybackState();
@@ -2519,10 +2512,15 @@ public class PlayerActivity extends AppCompatActivity {
             introSkipped = true;
             return;
         }
-        if (!seekToSafe(introMs, true)) return;
+        long dur = player.getDuration();
+        if (dur <= 0 || !player.isCurrentMediaItemSeekable()) return;
         introSkipped = true;
+        player.seekTo(Math.min(dur, introMs));
         Log.d(TAG, "跳过片头 " + introSec + "秒 pos=" + pos);
-        if (danmuManager != null) danmuManager.showDanmuStatus("跳过片头 " + introSec + "秒");
+        if (danmuManager != null) {
+            danmuManager.onSeekTo(introMs);
+            danmuManager.showDanmuStatus("跳过片头 " + introSec + "秒");
+        }
     }
 
     /**
@@ -2565,7 +2563,7 @@ public class PlayerActivity extends AppCompatActivity {
         if (movie || (episodeManager != null && episodeManager.isLastEpisode())) {
             outroSkipped = true;
             if (danmuManager != null) danmuManager.showDanmuStatus("跳过片尾");
-            seekToSafe(Math.max(0, dur - 300), true);
+            player.seekTo(Math.max(0, dur - 300));
         }
     }
 
