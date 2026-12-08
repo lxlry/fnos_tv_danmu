@@ -1,7 +1,7 @@
 {
-    "versionCode": 9527086,
-    "versionName": "9527.086",
-    "apkUrl": "https://ghfast.top/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.086/FNTV_release_v9527.086.apk",
-    "changelog": "使用体验优化",
+    "versionCode": 9527087,
+    "versionName": "9527.087",
+    "apkUrl": "https://ghfast.top/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.087/FNTV_release_v9527.087.apk",
+    "changelog": "片头尾设置按登录账号同步，同一账号的其他设备会使用同一份时长",
     "forceUpdate": false
 }

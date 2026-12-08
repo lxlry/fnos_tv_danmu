@@ -27,7 +27,7 @@ public class PlayInfoResponse {
     @SerializedName("play_config")
     public PlayConfig playConfig;
 
-    /** 账号上的片头片尾。秒数，片尾是距结尾的秒数。字段缺省表示服务端没存过。 */
+    /** 账号上的片头片尾。秒数，片尾是距结尾的秒数。字段缺省表示没存过，0 表示明确关掉。 */
     public static class PlayConfig {
         @SerializedName("skip_opening")
         public Integer skipOpening;
