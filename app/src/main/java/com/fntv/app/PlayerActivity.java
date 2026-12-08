@@ -2328,7 +2328,7 @@ public class PlayerActivity extends AppCompatActivity {
             cancelPendingOutroSkip();
         }
         refreshSkipMarks();
-        if (playInfoReady) pushSkipConfig();
+        if (playInfoReady) pushSkipConfig(true);
         if (player == null) return;
         if (intro) maybeSkipIntro();
         else maybeSkipOutro(player.getCurrentPosition(), player.getDuration());
@@ -2344,8 +2344,7 @@ public class PlayerActivity extends AppCompatActivity {
         boolean needParent = allowParent
                 && apiManager != null
                 && parentGuid != null && !parentGuid.isEmpty()
-                && !parentGuid.equals(itemGuid)
-                && (skipSideNeedsParent(opening, true) || skipSideNeedsParent(ending, false));
+                && !parentGuid.equals(itemGuid);
         if (needParent) {
             fetchParentSkip(opening, ending);
             return;
@@ -2353,16 +2352,8 @@ public class PlayerActivity extends AppCompatActivity {
         finishServerSkip(opening, ending, opening, ending, true);
     }
 
-    /** 本集没有时长，或只是还没跟云端对过的 0，才去季上找。 */
-    private boolean skipSideNeedsParent(Integer episode, boolean intro) {
-        if (intro ? skipIntroDirty : skipOutroDirty) return false;
-        if (episode == null) return true;
-        return episode <= 0 && !skipCloudOwned(intro);
-    }
-
-    /** 本集有明确时长，或已经跟云端对过的 0，优先于季上的记录。 */
-    private Integer preferSkip(Integer episode, Integer parent, boolean intro) {
-        if (episode != null && (episode > 0 || skipCloudOwned(intro))) return episode;
+    /** 官方按季保存。这一季有记录时用季上的，没有再退回本集。 */
+    private Integer preferSkip(Integer episode, Integer parent) {
         if (parent != null) return parent;
         return episode;
     }
@@ -2381,8 +2372,8 @@ public class PlayerActivity extends AppCompatActivity {
                         && response.body().code == 0 && response.body().data != null
                         && response.body().data.playConfig != null) {
                     PlayInfoResponse.PlayConfig parent = response.body().data.playConfig;
-                    if (!skipIntroDirty) open = preferSkip(opening, parent.skipOpening, true);
-                    if (!skipOutroDirty) end = preferSkip(ending, parent.skipEnding, false);
+                    if (!skipIntroDirty) open = preferSkip(opening, parent.skipOpening);
+                    if (!skipOutroDirty) end = preferSkip(ending, parent.skipEnding);
                 }
                 finishServerSkip(opening, ending, open, end, response.isSuccessful());
             }
@@ -2436,33 +2427,58 @@ public class PlayerActivity extends AppCompatActivity {
         return false;
     }
 
-    /** 片头、片尾一起提交，避免只改一项时把另一项在服务端清掉。 */
-    private void pushSkipConfig() {
-        int opening = readSkipSec(true);
-        int ending = readSkipSec(false);
-        postSkipConfig(parentGuid, opening, ending);
-        if (itemGuid != null && !itemGuid.equals(parentGuid)) postSkipConfig(itemGuid, opening, ending);
+    /**
+     * 官方网页提交的就是 guid、skip_opening、skip_ending。
+     * 剧集的 guid 用这一季，电影用影片自己的 guid。
+     */
+    private String skipCloudGuid() {
+        boolean episode = itemTV != null && !itemTV.isEmpty();
+        if (episode && parentGuid != null && !parentGuid.isEmpty()) return parentGuid;
+        return itemGuid == null ? "" : itemGuid;
     }
 
-    private void postSkipConfig(String guid, int opening, int ending) {
-        if (guid == null || guid.isEmpty() || apiManager == null) return;
+    /** 片头、片尾一起提交，避免只改一项时把另一项在服务端清掉。 */
+    private void pushSkipConfig() {
+        pushSkipConfig(false);
+    }
+
+    private void pushSkipConfig(boolean notify) {
+        int opening = readSkipSec(true);
+        int ending = readSkipSec(false);
+        String guid = skipCloudGuid();
+        postSkipConfig(guid, opening, ending, notify);
+        if (itemGuid != null && !itemGuid.isEmpty() && !itemGuid.equals(guid)) {
+            postSkipConfig(itemGuid, opening, ending, false);
+        }
+    }
+
+    private void postSkipConfig(String guid, int opening, int ending, boolean notify) {
+        if (guid == null || guid.isEmpty() || apiManager == null) {
+            if (notify) AppToast.show(this, "片头尾没有同步到账号");
+            return;
+        }
         Map<String, Object> body = new HashMap<>();
         body.put("guid", guid);
-        body.put("item_guid", guid);
         body.put("skip_opening", opening);
         body.put("skip_ending", ending);
         Log.d(TAG, "setConfigByItem 请求: " + new com.google.gson.Gson().toJson(body));
         apiManager.getApi().setSkipConfig(body).enqueue(new retrofit2.Callback<ApiResponse<Object>>() {
             @Override public void onResponse(retrofit2.Call<ApiResponse<Object>> call,
                                              retrofit2.Response<ApiResponse<Object>> response) {
-                String msg = response.body() != null ? "code=" + response.body().code + " msg=" + response.body().msg : "nullBody";
-                Log.d(TAG, "setConfigByItem 响应: HTTP " + response.code() + " " + msg);
-                if (response.isSuccessful() && response.body() != null && response.body().code == 0) {
+                boolean ok = response.isSuccessful() && response.body() != null && response.body().code == 0;
+                String msg = response.body() != null
+                        ? "code=" + response.body().code + " msg=" + response.body().msg
+                        : "nullBody";
+                Log.d(TAG, "setConfigByItem 响应: HTTP " + response.code() + " " + msg + " ok=" + ok);
+                if (ok) {
                     markSkipCloud(guid);
+                    return;
                 }
+                if (notify) AppToast.show(PlayerActivity.this, "片头尾没有同步到账号");
             }
             @Override public void onFailure(retrofit2.Call<ApiResponse<Object>> call, Throwable t) {
                 Log.e(TAG, "setConfigByItem 失败: " + t.getMessage());
+                if (notify) AppToast.show(PlayerActivity.this, "片头尾没有同步到账号");
             }
         });
     }
