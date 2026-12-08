@@ -1079,7 +1079,7 @@ public class PlayerActivity extends AppCompatActivity {
                         return;
                     }
 
-                    applyServerSkip(info.playConfig);
+                    acceptPlaySkip(info.playConfig);
                     skipInfoSeen = true;
                     if (skipUploadWaiting) pushSkipConfig();
 
@@ -1346,12 +1346,24 @@ public class PlayerActivity extends AppCompatActivity {
         }
     }
 
+    /** 这一集从哪开始。换集时进度条还停在上一集，不能拿那个位置来算。 */
+    private long playbackOpenMs() {
+        if (progressHeld || seekTs > 0) return withIntro(Math.max(0, seekTs));
+        long pos = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
+        return withIntro(pos);
+    }
+
     private void beginPlayback(String url, boolean hls, int chunked) {
         OkHttpExoDataSource.setChunkedMode(chunked);
         useHls = hls;
         savedPlaybackUrl = url;
-        player.setMediaSource(buildMediaSource(url, useHls));
-        Log.d(TAG, (onlinePlayback ? "在线" : "本地") + (useHls ? "播放器: HLS " : "播放器: 渐进式 ") + url);
+        if (progressHeld) introSkipped = false;
+        long start = playbackOpenMs();
+        com.google.android.exoplayer2.source.MediaSource source = buildMediaSource(url, useHls);
+        if (start > 1500) player.setMediaSource(source, start);
+        else player.setMediaSource(source);
+        Log.d(TAG, (onlinePlayback ? "在线" : "本地") + (useHls ? "播放器: HLS " : "播放器: 渐进式 ")
+                + url + " start=" + start);
         player.prepare(); player.setPlayWhenReady(true);
         Log.d(TAG, "startPlayback: parentGuid=" + parentGuid + " episodeLoaded=" + (episodeManager != null && episodeManager.isLoaded()) + " loadingEp=" + (episodeManager != null && episodeManager.isLoading()));
         if (parentGuid != null && !parentGuid.isEmpty() && episodeManager != null && !episodeManager.isLoaded() && !episodeManager.isLoading())
@@ -2341,11 +2353,80 @@ public class PlayerActivity extends AppCompatActivity {
         else maybeSkipOutro(player.getCurrentPosition(), player.getDuration());
     }
 
+    /** 剧集的片头尾记在季上。本集自己的 0 不能当成这一季没设过。 */
+    private boolean episodeSkipScope() {
+        if (parentGuid == null || parentGuid.isEmpty()) return false;
+        if (itemGuid != null && parentGuid.equals(itemGuid)) return false;
+        if (itemType != null && "Episode".equalsIgnoreCase(itemType)) return true;
+        return itemTV != null && !itemTV.isEmpty();
+    }
+
+    private void acceptPlaySkip(PlayInfoResponse.PlayConfig episode) {
+        Log.d(TAG, "本集片头尾 opening=" + skipFieldText(episode, true)
+                + " ending=" + skipFieldText(episode, false));
+        if (!episodeSkipScope() || apiManager == null || apiManager.getApi() == null) {
+            applyServerSkip(episode);
+            return;
+        }
+        if (skipSidePositive(episode == null ? null : episode.skipOpening)
+                || skipSidePositive(episode == null ? null : episode.skipEnding)) {
+            applyServerSkip(episode);
+        }
+        final int gen = playInfoGen;
+        final String seasonGuid = parentGuid;
+        Map<String, String> body = new HashMap<>();
+        body.put("item_guid", seasonGuid);
+        apiManager.getApi().getPlayInfo(body).enqueue(new retrofit2.Callback<ApiResponse<PlayInfoResponse>>() {
+            @Override public void onResponse(retrofit2.Call<ApiResponse<PlayInfoResponse>> call,
+                                             retrofit2.Response<ApiResponse<PlayInfoResponse>> r) {
+                if (gen != playInfoGen) return;
+                boolean ok = r.isSuccessful() && r.body() != null && r.body().code == 0 && r.body().data != null;
+                if (!ok) return;
+                PlayInfoResponse.PlayConfig season = r.body().data.playConfig;
+                Log.d(TAG, "季片头尾 guid=" + seasonGuid
+                        + " opening=" + skipFieldText(season, true)
+                        + " ending=" + skipFieldText(season, false));
+                if (season == null) return;
+                PlayInfoResponse.PlayConfig merged = new PlayInfoResponse.PlayConfig();
+                merged.skipOpening = preferSeasonSkip(
+                        episode == null ? null : episode.skipOpening, season.skipOpening);
+                merged.skipEnding = preferSeasonSkip(
+                        episode == null ? null : episode.skipEnding, season.skipEnding);
+                applyServerSkip(merged);
+            }
+
+            @Override public void onFailure(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, Throwable t) {
+                if (gen != playInfoGen) return;
+                Log.w(TAG, "季片头尾读取失败: " + t.getMessage());
+            }
+        });
+    }
+
+    private String skipFieldText(PlayInfoResponse.PlayConfig config, boolean intro) {
+        if (config == null) return "null";
+        Integer sec = intro ? config.skipOpening : config.skipEnding;
+        return sec == null ? "null" : String.valueOf(sec);
+    }
+
+    private boolean skipSidePositive(Integer sec) {
+        return sec != null && sec > 0;
+    }
+
+    /** 季上有时长就用季上的。季没返回这一项时，才用本集大于 0 的值。 */
+    private Integer preferSeasonSkip(Integer episode, Integer season) {
+        if (season != null && season > 0) return season;
+        if (episode != null && episode > 0) return episode;
+        if (season != null) return season;
+        return episode;
+    }
+
     /** 账号上的时长盖过本机。刚改过的那一项留着，另一项仍用账号上的。 */
     private void applyServerSkip(PlayInfoResponse.PlayConfig config) {
         if (config == null) return;
         String id = skipCloudGuid();
         if (id.isEmpty() || id.equals(skipUploadGuid)) return;
+        Log.d(TAG, "套用片头尾 guid=" + id
+                + " opening=" + config.skipOpening + " ending=" + config.skipEnding);
         boolean changed = false;
         if (config.skipOpening != null && !skipOpeningTouched) {
             storeSkipOn(id, true, clampSkip(config.skipOpening));
@@ -2423,21 +2504,25 @@ public class PlayerActivity extends AppCompatActivity {
         pendingOutroSkip = null;
     }
 
-    /** 片头只在还没播过设定点时跳一次。续播位置还没落到播放器上时先不判断。 */
+    /** 片头只在当前这一集已经开始播、并且还没过设定点时跳一次。 */
     private void maybeSkipIntro() {
-        if (introSkipped || player == null) return;
+        if (introSkipped || player == null || progressHeld) return;
+        int state = player.getPlaybackState();
+        if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) return;
+        if (player.getCurrentMediaItem() == null) return;
         int introSec = readSkipSec(true);
         if (introSec <= 0) return;
         long introMs = introSec * 1000L;
         long pos = player.getCurrentPosition();
         if (seekTs > introMs && pos + 1500 < seekTs) return;
-        if (pos < introMs) {
+        if (pos + 1500 >= introMs) {
             introSkipped = true;
-            player.seekTo(introMs);
-            if (danmuManager != null) danmuManager.showDanmuStatus("跳过片头 " + introSec + "秒");
-        } else {
-            introSkipped = true;
+            return;
         }
+        if (!seekToSafe(introMs, true)) return;
+        introSkipped = true;
+        Log.d(TAG, "跳过片头 " + introSec + "秒 pos=" + pos);
+        if (danmuManager != null) danmuManager.showDanmuStatus("跳过片头 " + introSec + "秒");
     }
 
     /**
@@ -2480,7 +2565,7 @@ public class PlayerActivity extends AppCompatActivity {
         if (movie || (episodeManager != null && episodeManager.isLastEpisode())) {
             outroSkipped = true;
             if (danmuManager != null) danmuManager.showDanmuStatus("跳过片尾");
-            player.seekTo(Math.max(0, dur - 300));
+            seekToSafe(Math.max(0, dur - 300), true);
         }
     }
 

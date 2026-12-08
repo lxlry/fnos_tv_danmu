@@ -1,7 +1,7 @@
 {
-    "versionCode": 9527090,
-    "versionName": "9527.090",
-    "apkUrl": "https://ghfast.top/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.090/FNTV_release_v9527.090.apk",
-    "changelog": "片头尾按官方方式同步到账号：剧集记在这一季，电影记在影片上，打开时用账号里的时长",
+    "versionCode": 9527091,
+    "versionName": "9527.091",
+    "apkUrl": "https://ghfast.top/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.091/FNTV_release_v9527.091.apk",
+    "changelog": "打开剧集时按已同步的片头尾跳过，剧集用这一季的时长起播",
     "forceUpdate": false
 }
