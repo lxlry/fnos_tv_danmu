@@ -53,6 +53,11 @@ public class PlayerActivity extends AppCompatActivity {
     private boolean introSkipped = false, outroSkipped = false, outroListRequested = false;
     /** 这次播放里用户改过的片头或片尾，服务端旧值不能盖掉。 */
     private boolean skipIntroDirty, skipOutroDirty;
+    /** 用户刚改的片头尾正在上传，播放信息回来时不要再发起一次。 */
+    private boolean skipUploadInFlight;
+    /** 换集或重新保存时作废还在飞的上传。 */
+    private int skipUploadGen;
+    private String itemType;
     /** play/info 已经回来，之后的保存可以提交到服务端。 */
     private boolean playInfoReady;
     private int playInfoGen;
@@ -390,6 +395,8 @@ public class PlayerActivity extends AppCompatActivity {
                 outroListRequested = false;
                 skipIntroDirty = false;
                 skipOutroDirty = false;
+                skipUploadGen++;
+                skipUploadInFlight = false;
                 cancelPendingOutroSkip();
                 cancelNextEpisodeCountdown();
                 hideResumePrompt(false);
@@ -1031,6 +1038,7 @@ public class PlayerActivity extends AppCompatActivity {
                     PlayInfoResponse info = r.body().data;
                     mediaGuid = info.mediaGuid; videoGuid = info.videoGuid; audioGuid = info.audioGuid;
                     if (info.guid != null && !info.guid.isEmpty()) itemGuid = info.guid;
+                    if (info.type != null && !info.type.isEmpty()) itemType = info.type;
                     if (info.parentGuid != null && !info.parentGuid.isEmpty()) parentGuid = info.parentGuid;
                     if (info.grandGuid != null && !info.grandGuid.isEmpty()) grandGuid = info.grandGuid;
                     Log.d(TAG, "play/info 返回: type=" + info.getClass().getSimpleName()
@@ -1076,13 +1084,13 @@ public class PlayerActivity extends AppCompatActivity {
                     cloudStreamManager.fetchDirectLink(itemGuid, mediaGuid);
                 } else {
                     playInfoReady = true;
-                    if (skipIntroDirty || skipOutroDirty) pushSkipConfig();
+                    if ((skipIntroDirty || skipOutroDirty) && !skipUploadInFlight) pushSkipConfig();
                 }
             }
             @Override public void onFailure(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, Throwable t) {
                 if (gen != playInfoGen) return;
                 playInfoReady = true;
-                if (skipIntroDirty || skipOutroDirty) pushSkipConfig();
+                if ((skipIntroDirty || skipOutroDirty) && !skipUploadInFlight) pushSkipConfig();
             }
         });
     }
@@ -2328,7 +2336,7 @@ public class PlayerActivity extends AppCompatActivity {
             cancelPendingOutroSkip();
         }
         refreshSkipMarks();
-        if (playInfoReady) pushSkipConfig(true);
+        pushSkipConfig(true);
         if (player == null) return;
         if (intro) maybeSkipIntro();
         else maybeSkipOutro(player.getCurrentPosition(), player.getDuration());
@@ -2401,7 +2409,7 @@ public class PlayerActivity extends AppCompatActivity {
                 + " local=" + readSkipSec(true) + "/" + readSkipSec(false)
                 + " push=" + push);
         playInfoReady = true;
-        if (push) pushSkipConfig();
+        if (push && !skipUploadInFlight) pushSkipConfig();
         refreshSkipMarks();
         if (player != null && !progressHeld) {
             int introMs = readSkipSec(true) * 1000;
@@ -2428,11 +2436,11 @@ public class PlayerActivity extends AppCompatActivity {
     }
 
     /**
-     * 官方网页提交的就是 guid、skip_opening、skip_ending。
-     * 剧集的 guid 用这一季，电影用影片自己的 guid。
+     * 剧集官方记在季上，电影记在影片上。播放接口认的是当前条目，两种都试。
      */
     private String skipCloudGuid() {
-        boolean episode = itemTV != null && !itemTV.isEmpty();
+        boolean episode = "Episode".equals(itemType)
+                || (itemTV != null && !itemTV.isEmpty());
         if (episode && parentGuid != null && !parentGuid.isEmpty()) return parentGuid;
         return itemGuid == null ? "" : itemGuid;
     }
@@ -2443,44 +2451,182 @@ public class PlayerActivity extends AppCompatActivity {
     }
 
     private void pushSkipConfig(boolean notify) {
-        int opening = readSkipSec(true);
-        int ending = readSkipSec(false);
-        String guid = skipCloudGuid();
-        postSkipConfig(guid, opening, ending, notify);
-        if (itemGuid != null && !itemGuid.isEmpty() && !itemGuid.equals(guid)) {
-            postSkipConfig(itemGuid, opening, ending, false);
-        }
-    }
-
-    private void postSkipConfig(String guid, int opening, int ending, boolean notify) {
-        if (guid == null || guid.isEmpty() || apiManager == null) {
+        if (apiManager == null) {
             if (notify) AppToast.show(this, "片头尾没有同步到账号");
             return;
         }
+        final int opening = readSkipSec(true);
+        final int ending = readSkipSec(false);
+        java.util.List<String> modes = new java.util.ArrayList<>();
+        java.util.List<String> guids = new java.util.ArrayList<>();
+        String remembered = skipPrefs().getString("skip_upload_mode", "");
+        int split = remembered.indexOf('|');
+        if (split > 0) {
+            String savedMode = remembered.substring(0, split);
+            String savedTarget = remembered.substring(split + 1);
+            String savedGuid = skipCloudGuid();
+            if ("item".equals(savedTarget)) savedGuid = itemGuid;
+            queueSkipUpload(modes, guids, savedMode, savedGuid);
+        }
+        String cloud = skipCloudGuid();
+        String item = itemGuid == null ? "" : itemGuid;
+        queueSkipTarget(modes, guids, cloud);
+        queueSkipTarget(modes, guids, item);
+        if (modes.isEmpty()) {
+            if (notify) AppToast.show(this, "片头尾没有同步到账号");
+            return;
+        }
+        final int gen = ++skipUploadGen;
+        if (notify) skipUploadInFlight = true;
+        sendSkipAttempt(modes, guids, 0, opening, ending, notify, gen);
+    }
+
+    /** 同一条 guid 依次试 item_guid、官方 guid、parent_guid，以及带 play_config 的完整体。 */
+    private void queueSkipTarget(java.util.List<String> modes, java.util.List<String> guids, String guid) {
+        queueSkipUpload(modes, guids, "item", guid);
+        queueSkipUpload(modes, guids, "guid", guid);
+        queueSkipUpload(modes, guids, "parent", guid);
+        queueSkipUpload(modes, guids, "full", guid);
+    }
+
+    private void queueSkipUpload(java.util.List<String> modes, java.util.List<String> guids,
+                                 String mode, String guid) {
+        if (guid == null || guid.isEmpty() || mode == null || mode.isEmpty()) return;
+        for (int i = 0; i < modes.size(); i++) {
+            if (mode.equals(modes.get(i)) && guid.equals(guids.get(i))) return;
+        }
+        modes.add(mode);
+        guids.add(guid);
+    }
+
+    private Map<String, Object> skipUploadBody(String mode, String guid, int opening, int ending) {
         Map<String, Object> body = new HashMap<>();
-        body.put("guid", guid);
+        String self = itemGuid == null || itemGuid.isEmpty() ? guid : itemGuid;
+        if ("parent".equals(mode)) {
+            body.put("guid", self);
+            body.put("parent_guid", guid);
+            body.put("item_guid", self);
+        } else {
+            if (!"item".equals(mode)) body.put("guid", guid);
+            if (!"guid".equals(mode)) body.put("item_guid", guid);
+        }
         body.put("skip_opening", opening);
         body.put("skip_ending", ending);
+        if ("full".equals(mode)) {
+            Map<String, Object> config = new HashMap<>();
+            config.put("guid", guid);
+            config.put("item_guid", guid);
+            config.put("skip_opening", opening);
+            config.put("skip_ending", ending);
+            body.put("play_config", config);
+        }
+        return body;
+    }
+
+    private void sendSkipAttempt(java.util.List<String> modes, java.util.List<String> guids,
+                                 int index, int opening, int ending, boolean notify, int gen) {
+        if (gen != skipUploadGen) return;
+        if (index >= modes.size()) {
+            if (notify) {
+                skipUploadInFlight = false;
+                if (!isFinishing()) AppToast.show(this, "片头尾没有同步到账号");
+            }
+            return;
+        }
+        final String mode = modes.get(index);
+        final String guid = guids.get(index);
+        Map<String, Object> body = skipUploadBody(mode, guid, opening, ending);
         Log.d(TAG, "setConfigByItem 请求: " + new com.google.gson.Gson().toJson(body));
         apiManager.getApi().setSkipConfig(body).enqueue(new retrofit2.Callback<ApiResponse<Object>>() {
             @Override public void onResponse(retrofit2.Call<ApiResponse<Object>> call,
                                              retrofit2.Response<ApiResponse<Object>> response) {
-                boolean ok = response.isSuccessful() && response.body() != null && response.body().code == 0;
+                if (gen != skipUploadGen) return;
+                boolean accepted = response.isSuccessful() && response.body() != null && response.body().code == 0;
                 String msg = response.body() != null
                         ? "code=" + response.body().code + " msg=" + response.body().msg
                         : "nullBody";
-                Log.d(TAG, "setConfigByItem 响应: HTTP " + response.code() + " " + msg + " ok=" + ok);
-                if (ok) {
-                    markSkipCloud(guid);
+                Log.d(TAG, "setConfigByItem 响应: HTTP " + response.code() + " " + msg
+                        + " mode=" + mode + " guid=" + guid);
+                if (!accepted) {
+                    sendSkipAttempt(modes, guids, index + 1, opening, ending, notify, gen);
                     return;
                 }
-                if (notify) AppToast.show(PlayerActivity.this, "片头尾没有同步到账号");
+                confirmSkipUpload(modes, guids, index, guid, opening, ending, notify, gen);
             }
             @Override public void onFailure(retrofit2.Call<ApiResponse<Object>> call, Throwable t) {
                 Log.e(TAG, "setConfigByItem 失败: " + t.getMessage());
-                if (notify) AppToast.show(PlayerActivity.this, "片头尾没有同步到账号");
+                if (gen != skipUploadGen) return;
+                sendSkipAttempt(modes, guids, index + 1, opening, ending, notify, gen);
             }
         });
+    }
+
+    /** 接口回了成功还不够，再读 play/info，账号里真有刚才的时长才算同步上。 */
+    private void confirmSkipUpload(java.util.List<String> modes, java.util.List<String> guids,
+                                   int index, String writtenGuid, int opening, int ending,
+                                   boolean notify, int gen) {
+        if (gen != skipUploadGen) return;
+        String playing = itemGuid != null && !itemGuid.isEmpty() ? itemGuid : writtenGuid;
+        readSkipConfig(playing, found -> {
+            if (gen != skipUploadGen) return;
+            if (found) {
+                rememberSkipUpload(modes.get(index), writtenGuid, gen);
+                return;
+            }
+            if (playing.equals(writtenGuid)) {
+                sendSkipAttempt(modes, guids, index + 1, opening, ending, notify, gen);
+                return;
+            }
+            readSkipConfig(writtenGuid, onWritten -> {
+                if (gen != skipUploadGen) return;
+                if (onWritten) rememberSkipUpload(modes.get(index), writtenGuid, gen);
+                else sendSkipAttempt(modes, guids, index + 1, opening, ending, notify, gen);
+            }, opening, ending);
+        }, opening, ending);
+    }
+
+    private void rememberSkipUpload(String mode, String guid, int gen) {
+        if (gen != skipUploadGen) return;
+        String target = guid != null && guid.equals(itemGuid) && !guid.equals(skipCloudGuid()) ? "item" : "cloud";
+        skipPrefs().edit().putString("skip_upload_mode", mode + "|" + target).apply();
+        markSkipCloud(guid);
+        skipUploadInFlight = false;
+        Log.d(TAG, "片头片尾已确认写入账号 mode=" + mode + " guid=" + guid);
+    }
+
+    private interface SkipConfigSeen {
+        void onResult(boolean found);
+    }
+
+    private void readSkipConfig(String guid, SkipConfigSeen done, int opening, int ending) {
+        if (guid == null || guid.isEmpty() || apiManager == null) {
+            done.onResult(false);
+            return;
+        }
+        Map<String, String> body = new HashMap<>();
+        body.put("item_guid", guid);
+        apiManager.getApi().getPlayInfo(body).enqueue(new retrofit2.Callback<ApiResponse<PlayInfoResponse>>() {
+            @Override public void onResponse(retrofit2.Call<ApiResponse<PlayInfoResponse>> call,
+                                             retrofit2.Response<ApiResponse<PlayInfoResponse>> response) {
+                PlayInfoResponse.PlayConfig config = response.isSuccessful() && response.body() != null
+                        && response.body().code == 0 && response.body().data != null
+                        ? response.body().data.playConfig : null;
+                Log.d(TAG, "片头片尾回读 guid=" + guid
+                        + " opening=" + (config == null || config.skipOpening == null ? "null" : config.skipOpening)
+                        + " ending=" + (config == null || config.skipEnding == null ? "null" : config.skipEnding));
+                done.onResult(skipConfigHas(config, opening, ending));
+            }
+            @Override public void onFailure(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, Throwable t) {
+                done.onResult(false);
+            }
+        });
+    }
+
+    private boolean skipConfigHas(PlayInfoResponse.PlayConfig config, int opening, int ending) {
+        if (config == null) return opening <= 0 && ending <= 0;
+        if (opening > 0 && (config.skipOpening == null || config.skipOpening != opening)) return false;
+        if (ending > 0 && (config.skipEnding == null || config.skipEnding != ending)) return false;
+        return true;
     }
 
     private void cancelPendingOutroSkip() {
