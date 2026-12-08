@@ -54,6 +54,10 @@ public interface FnApiService {
     @POST("api/v1/play/info")
     Call<ApiResponse<PlayInfoResponse>> getPlayInfo(@Body Object req);
 
+    /** 官方片头片尾。guid 为季；电影没有季时用影片自己。两个时长一起提交。 */
+    @POST("api/v1/play/setConfigByItem")
+    Call<ApiResponse<Object>> setSkipConfig(@Body Object req);
+
     @POST("api/v1/play/quality")
     Call<ApiResponse<Object>> getPlayQuality(@Body Object req);
 
@@ -90,9 +94,6 @@ public interface FnApiService {
 
     @POST("api/v1/play/record")
     Call<ApiResponse<Object>> recordPlayStatus(@Body Object req);
-
-    @POST("api/v1/play/setConfigByItem")
-    Call<ApiResponse<Object>> setSkipConfig(@Body Object req);
 
     @GET("api/v1/play/list")
     Call<ApiResponse<List<PlayListItem>>> getPlayList();

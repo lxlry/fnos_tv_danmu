@@ -10,8 +10,8 @@ android {
         applicationId "com.fntv.app"
         minSdkVersion 19
         targetSdkVersion 32
-        versionCode 9527089
-        versionName "9527.089"
+        versionCode 9527090
+        versionName "9527.090"
         vectorDrawables.useSupportLibrary = true
         multiDexEnabled true
     }
