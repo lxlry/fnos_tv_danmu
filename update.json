@@ -1,7 +1,7 @@
 {
-    "versionCode": 9527092,
-    "versionName": "9527.092",
-    "apkUrl": "https://ghfast.top/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.092/FNTV_release_v9527.092.apk",
-    "changelog": "修复跳过片头时反复清空缓冲，播放不再因为片头跳过而卡顿",
+    "versionCode": 9527093,
+    "versionName": "9527.093",
+    "apkUrl": "https://ghfast.top/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.093/FNTV_release_v9527.093.apk",
+    "changelog": "点击下一集立刻停止当前画面并进入加载，避免连点多跳；播放菜单栏改为 5 秒后收起",
     "forceUpdate": false
 }

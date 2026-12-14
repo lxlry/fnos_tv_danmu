@@ -134,6 +134,8 @@ public class PlayerActivity extends AppCompatActivity {
     private long lastSavedTs = -1;
     private boolean saveLoopStarted;
     private boolean progressHeld;
+    /** 切集已停掉当前片，新片出画前不再接受下一次切集。 */
+    private boolean switchingEpisode;
     private static volatile int recordsInFlight;
     private final Runnable initialSaveR = () -> saveProgress(true);
     private java.util.List<StreamResponse.AudioStreamInfo> streamAudioTracks;
@@ -384,10 +386,12 @@ public class PlayerActivity extends AppCompatActivity {
                 showLockButton(false);
                 applyChromeSystemUi(false);
             }
-            @Override public void onSwitchEpisode(String guid, String title) {
+            @Override public boolean isSwitchingEpisode() { return switchingEpisode; }
+            @Override public void onSwitchEpisode(String guid, String title, int episodeNumber) {
                 saveProgress(true);
                 lastProgressMs = 0;
                 progressHeld = true;
+                switchingEpisode = true;
                 introSkipped = false;
                 outroSkipped = false;
                 outroListRequested = false;
@@ -405,10 +409,14 @@ public class PlayerActivity extends AppCompatActivity {
                 if (danmuManager != null) danmuManager.setHoldStatus(true);
                 itemGuid = guid;
                 itemTitle = title;
+                if (episodeNumber > 0) getIntent().putExtra("episode_number", episodeNumber);
                 mediaGuid = null;
                 seeked = false;
                 seekTs = 0;
                 episodeManager.reset();
+                stopForEpisodeSwitch();
+                updateTitle();
+                showCtrl(true);
                 loadPlayInfo();
             }
         }, btnEpisodeList, btnNextEp);
@@ -919,6 +927,7 @@ public class PlayerActivity extends AppCompatActivity {
             @Override public void onPlaybackStateChanged(int s) {
                 tvBuffering.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
                 if (s == Player.STATE_READY) {
+                    finishEpisodeSwitch();
                     progressHeld = false;
                     if (danmuManager != null) danmuManager.setHoldStatus(false);
                     // 先套用字幕和记住的音轨，再续播 seek，避免选轨把进度打回开头
@@ -1001,6 +1010,8 @@ public class PlayerActivity extends AppCompatActivity {
                             player.setPlayWhenReady(true);
                         }
                     }, 2000 * retryCount);
+                } else if (switchingEpisode) {
+                    abortEpisodeSwitch();
                 }
             }
             @Override public void onTracksChanged(com.google.android.exoplayer2.Tracks tracks) {
@@ -1058,6 +1069,7 @@ public class PlayerActivity extends AppCompatActivity {
                     if (info.item != null) itemTitle = info.item.title;
                     if (info.item != null && info.item.seasonNumber > 0) seasonNumber = info.item.seasonNumber;
                     if (info.item != null) getIntent().putExtra("episode_number", info.item.episodeNumber);
+                    if (switchingEpisode) updateTitle();
                     restoreSeriesSpeed();
                     int epNum = info.item != null ? info.item.episodeNumber : 0;
                     String matchName = itemTV != null && !itemTV.isEmpty() ? itemTV : itemTitle;
@@ -1085,10 +1097,13 @@ public class PlayerActivity extends AppCompatActivity {
 
                     // 获取直链信息，获取完后开始播放
                     cloudStreamManager.fetchDirectLink(itemGuid, mediaGuid);
+                } else if (switchingEpisode) {
+                    abortEpisodeSwitch();
                 }
             }
             @Override public void onFailure(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, Throwable t) {
                 if (gen != playInfoGen) return;
+                abortEpisodeSwitch();
             }
         });
     }
@@ -1255,7 +1270,10 @@ public class PlayerActivity extends AppCompatActivity {
 
     /** 开始播放（加载到 ExoPlayer） */
     private void startPlayback() {
-        if (mediaGuid == null) return;
+        if (mediaGuid == null) {
+            if (switchingEpisode) abortEpisodeSwitch();
+            return;
+        }
         if (cloudStreamManager != null && cloudStreamManager.isOnlineFile()) {
             onlinePlayback = true;
             resolveOnlineAndPlay();
@@ -1297,7 +1315,9 @@ public class PlayerActivity extends AppCompatActivity {
             }
             if (playUrl == null || playUrl.isEmpty()) {
                 runOnUiThread(() -> {
-                    if (!isFinishing()) AppToast.show(this, "在线片取链失败");
+                    if (isFinishing()) return;
+                    AppToast.show(this, "在线片取链失败");
+                    releaseEpisodeSwitch();
                 });
                 return;
             }
@@ -1408,6 +1428,7 @@ public class PlayerActivity extends AppCompatActivity {
             @Override public void onPlaybackStateChanged(int s) {
                 tvBuffering.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
                 if (s == Player.STATE_READY) {
+                    finishEpisodeSwitch();
                     progressHeld = false;
                     if (danmuManager != null) danmuManager.setHoldStatus(false);
                     boolean resumedNow = restoreTracksThenResume();
@@ -1882,6 +1903,63 @@ public class PlayerActivity extends AppCompatActivity {
         }
         nextEpCountdownLeft--;
         handler.postDelayed(nextEpCountdownTick, 1000);
+    }
+
+    /**
+     * 切集马上停掉当前片。快门改成黑色盖住最后一帧，
+     * 请求期间是黑底和控制栏，播放器开始缓冲后再显示「加载中...」。
+     */
+    private void stopForEpisodeSwitch() {
+        pendingSeekMs = -1;
+        if (seekCommitR != null) handler.removeCallbacks(seekCommitR);
+        if (playerView != null) {
+            playerView.setKeepContentOnPlayerReset(false);
+            playerView.setShutterBackgroundColor(Color.BLACK);
+        }
+        if (player != null) {
+            player.stop();
+            player.clearMediaItems();
+        }
+        if (seekBar != null) {
+            seekBar.setMax(1);
+            seekBar.setProgress(0);
+            seekBar.setSecondaryProgress(0);
+        }
+        if (tvTime != null) tvTime.setText(playClock(0, 0));
+        if (skipMarks != null) skipMarks.setMarks(0, 0, 0);
+        if (subtitleMerge != null) subtitleMerge.clear();
+        if (danmuManager != null) danmuManager.clearForSwitch();
+    }
+
+    /** 新片已经出画，恢复换画质时的定格，并允许再切一集。 */
+    private void finishEpisodeSwitch() {
+        if (!switchingEpisode) return;
+        switchingEpisode = false;
+        restoreFrameHold();
+    }
+
+    private void abortEpisodeSwitch() {
+        if (!switchingEpisode) return;
+        releaseEpisodeSwitch();
+        AppToast.show(this, "剧集加载失败");
+    }
+
+    private void releaseEpisodeSwitch() {
+        if (!switchingEpisode) return;
+        switchingEpisode = false;
+        progressHeld = false;
+        restoreFrameHold();
+        if (tvBuffering != null) tvBuffering.setVisibility(View.GONE);
+        if (parentGuid != null && !parentGuid.isEmpty() && episodeManager != null
+                && !episodeManager.isLoaded() && !episodeManager.isLoading()) {
+            episodeManager.loadList(parentGuid);
+        }
+    }
+
+    private void restoreFrameHold() {
+        if (playerView == null) return;
+        playerView.setKeepContentOnPlayerReset(true);
+        playerView.setShutterBackgroundColor(Color.TRANSPARENT);
     }
 
     private void playPendingNextEpisode() {
@@ -3640,7 +3718,7 @@ public class PlayerActivity extends AppCompatActivity {
 
     private void resetHideTimer() {
         handler.removeCallbacks(hideC);
-        handler.postDelayed(hideC, 3000);
+        handler.postDelayed(hideC, 5000);
     }
     private final Runnable hideC = () -> {
         if (moreOpen || infoVis) {

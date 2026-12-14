@@ -284,6 +284,13 @@ public class DanmuManager {
         if (danmuOn && danmuView != null) danmuView.pause();
     }
 
+    /** 切集时清掉画面上还在飘的弹幕。下一集的数据回来后再装。 */
+    public void clearForSwitch() {
+        if (danmuView == null) return;
+        danmuView.pause();
+        danmuView.clear();
+    }
+
     /** 用户播放/暂停切换时调用 */
     public void onTogglePlay(boolean isPlaying) {
         if (isPlaying) {

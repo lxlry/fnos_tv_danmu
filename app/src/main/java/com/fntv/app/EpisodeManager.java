@@ -39,7 +39,8 @@ public class EpisodeManager {
         long getDurationSec();
         FnApiManager getApiManager();
         Context getContext();
-        void onSwitchEpisode(String guid, String title);
+        boolean isSwitchingEpisode();
+        void onSwitchEpisode(String guid, String title, int episodeNumber);
         void onPickerChanged(boolean open);
     }
 
@@ -134,13 +135,13 @@ public class EpisodeManager {
     }
 
     public void playNext() {
-        if (!hasNext()) return;
+        if (cb.isSwitchingEpisode() || !hasNext()) return;
         PlayListItem next = episodeList.get(currentEpIndex + 1);
         currentEpIndex++;
         currentGuid = next.guid;
         currentTitle = next.title;
         updateNextBtn();
-        cb.onSwitchEpisode(currentGuid, currentTitle);
+        cb.onSwitchEpisode(currentGuid, currentTitle, next.episodeNumber);
     }
 
     public void showPicker() {
@@ -213,14 +214,14 @@ public class EpisodeManager {
     }
 
     private void select(int index) {
-        if (index < 0 || index >= episodeList.size()) return;
+        if (cb.isSwitchingEpisode() || index < 0 || index >= episodeList.size()) return;
         PlayListItem s = episodeList.get(index);
         currentEpIndex = index;
         currentGuid = s.guid;
         currentTitle = s.title;
         updateNextBtn();
         dismissPicker();
-        cb.onSwitchEpisode(currentGuid, currentTitle);
+        cb.onSwitchEpisode(currentGuid, currentTitle, s.episodeNumber);
     }
 
     private void buildRangeChips(Activity act) {
