@@ -80,6 +80,15 @@ public class ItemListRequest {
                 false, "sort_title", "ASC", 100);
     }
 
+    /** 全库电影、剧集和视频，按标题分页，给拼音首字母搜索建索引。 */
+    public static ItemListRequest searchIndex(int page, int pageSize) {
+        ItemListRequest req = new ItemListRequest(null,
+                Arrays.asList("Movie", "TV", "Video"),
+                true, "sort_title", "ASC", Math.max(1, pageSize));
+        req.page = Math.max(1, page);
+        return req;
+    }
+
     /** 首页轮播抽样：全库电影和剧集，按标题稳定分页，方便按页随机抽。 */
     public static ItemListRequest carouselSample(int page, int pageSize) {
         ItemListRequest req = new ItemListRequest(null,
