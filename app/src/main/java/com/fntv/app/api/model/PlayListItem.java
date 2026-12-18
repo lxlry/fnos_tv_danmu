@@ -14,6 +14,16 @@ public class PlayListItem {
     public String type;           // "Episode", "Video", "Folder" 等
 
     public String poster;
+    /** 搜索结果里的人物用 name，不一定有 title。 */
+    public String name;
+    @SerializedName("original_name")
+    public String originalName;
+    @SerializedName("original_title")
+    public String originalTitle;
+    /** 人物头像。搜索结果可能不带 poster。 */
+    @SerializedName("profile_path")
+    public String profilePath;
+    public String profile;
     /** 在线线路卡把封面放在 posters / backdrops，不一定有 poster。可能是字符串或数组。 */
     public Object posters;
     public Object backdrops;
@@ -116,6 +126,24 @@ public class PlayListItem {
         public Object colorRangeType;
     }
 
+    /** 搜索接口会把人物和影片混在同一个列表里。人物没有播放详情。 */
+    public boolean isPerson() {
+        if (type == null) return false;
+        String kind = type.trim();
+        return "Person".equalsIgnoreCase(kind) || "People".equalsIgnoreCase(kind)
+                || "Actor".equalsIgnoreCase(kind) || "人物".equals(kind) || "演员".equals(kind);
+    }
+
+    /** 卡片上显示的名字。人物优先用 name。 */
+    public String cardTitle() {
+        if (isPerson()) {
+            if (name != null && !name.trim().isEmpty()) return name.trim();
+            if (title != null && !title.trim().isEmpty()) return title.trim();
+            return "未知";
+        }
+        return title != null && !title.isEmpty() ? title : "未知";
+    }
+
     /** 判断是否为文件夹/分类（可浏览进入） */
     public boolean isFolder() {
         return "Directory".equals(type) || "TV".equals(type)
@@ -142,6 +170,8 @@ public class PlayListItem {
     /** 封面路径。本地片用 poster；在线线路卡只有 posters。 */
     public String coverPath() {
         if (poster != null && !poster.isEmpty()) return poster;
+        if (profilePath != null && !profilePath.isEmpty()) return profilePath;
+        if (profile != null && !profile.isEmpty()) return profile;
         String fromPosters = firstImagePath(posters);
         if (fromPosters != null) return fromPosters;
         return firstImagePath(backdrops);

@@ -9,5 +9,12 @@ public class PersonProfile {
     @SerializedName("original_name")
     public String originalName;
     public String profile;
+    @SerializedName("profile_path")
+    public String profilePath;
     public String biography;
+
+    public String photoPath() {
+        if (profile != null && !profile.isEmpty()) return profile;
+        return profilePath;
+    }
 }

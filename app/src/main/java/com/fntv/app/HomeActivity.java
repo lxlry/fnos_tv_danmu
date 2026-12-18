@@ -2742,6 +2742,7 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     private String itemCardSub(PlayListItem item) {
+        if (item != null && item.isPerson()) return "演员";
         if (item != null && ("TV".equals(item.type) || "Episode".equals(item.type))) {
             int seasons = item.localNumberOfSeasons > 0 ? item.localNumberOfSeasons : item.numberOfSeasons;
             int episodes = item.localNumberOfEpisodes > 0 ? item.localNumberOfEpisodes : item.numberOfEpisodes;
@@ -2840,7 +2841,7 @@ public class HomeActivity extends AppCompatActivity {
         title.setEllipsize(TextUtils.TruncateAt.END);
         title.setTextSize(13);
         title.setTextColor(color(R.color.text_primary));
-        title.setText(item.title != null ? item.title : "未知");
+        title.setText(item.cardTitle());
         card.addView(title);
 
         String sub = itemCardSub(item);
@@ -2864,6 +2865,10 @@ public class HomeActivity extends AppCompatActivity {
 
     private void onItemClick(PlayListItem item) {
         if (showingPerson) showingPerson = false;
+        if (item != null && item.isPerson()) {
+            openSearchedPerson(item);
+            return;
+        }
         if (isOnlineLineFolder(item)) {
             openOnlineLines(item);
             return;
@@ -3519,12 +3524,11 @@ public class HomeActivity extends AppCompatActivity {
 
 
     private void showDetail(PlayListItem item) {
-        if (detailReturn == null) {
-            LinearLayout from = currentTab == 1 && libraryContainer != null
-                    ? libraryContainer : moviesContainer;
-            detailReturn = detachPage(from, item);
-            if (from != moviesContainer) detailReturn.under = detachPage(moviesContainer, null);
+        if (item != null && item.isPerson()) {
+            openSearchedPerson(item);
+            return;
         }
+        parkDetailOrigin(item);
         showingOverview = false;
         showingEpisodes = false;
         showingSeasonEpisodes = false;
@@ -3552,7 +3556,8 @@ public class HomeActivity extends AppCompatActivity {
                 tvMoviesLoading.setVisibility(View.GONE);
                 if (!response.isSuccessful() || response.body() == null || response.body().code != 0
                         || response.body().data == null) {
-                    AppToast.show(HomeActivity.this, "获取详情失败");
+                    // 搜索里的人物有时不带 type，播放详情会失败。能查到人物档案就进人物页。
+                    probePerson(item);
                     return;
                 }
                 buildDetailPage(item, response.body().data);
@@ -7567,6 +7572,68 @@ public class HomeActivity extends AppCompatActivity {
         boolean loading;
     }
 
+    /** 记住点开详情之前的那一页，返回时放回去。 */
+    private void parkDetailOrigin(PlayListItem focus) {
+        if (detailReturn != null) return;
+        LinearLayout from = currentTab == 1 && libraryContainer != null
+                ? libraryContainer : moviesContainer;
+        detailReturn = detachPage(from, focus);
+        if (from != moviesContainer) detailReturn.under = detachPage(moviesContainer, null);
+    }
+
+    /** 搜索结果里的演员。没有播放详情，直接进人物页。 */
+    private void openSearchedPerson(PlayListItem item) {
+        if (item == null || item.guid == null || item.guid.isEmpty()) return;
+        parkDetailOrigin(item);
+        if (isSearching) {
+            savedDetailItem = null;
+            savedDetailInfo = null;
+        }
+        PersonCredit credit = new PersonCredit();
+        credit.personGuid = item.guid;
+        String shown = item.cardTitle();
+        credit.name = "未知".equals(shown) ? item.title : shown;
+        if (item.originalName != null && !item.originalName.isEmpty()) {
+            credit.originalName = item.originalName;
+        } else {
+            credit.originalName = item.originalTitle;
+        }
+        credit.profilePath = item.profilePath != null && !item.profilePath.isEmpty()
+                ? item.profilePath : item.coverPath();
+        openPerson(credit);
+    }
+
+    /** 播放详情失败时，用同一 guid 试一次人物档案。不是人物再提示失败。 */
+    private void probePerson(PlayListItem item) {
+        if (item == null || item.guid == null || item.guid.isEmpty() || apiManager.getApi() == null) {
+            AppToast.show(this, "获取详情失败");
+            return;
+        }
+        apiManager.getApi().getPerson(item.guid).enqueue(new Callback<ApiResponse<PersonProfile>>() {
+            @Override
+            public void onResponse(Call<ApiResponse<PersonProfile>> call,
+                                   Response<ApiResponse<PersonProfile>> response) {
+                PersonProfile profile = response.body() != null ? response.body().data : null;
+                boolean person = response.isSuccessful() && response.body() != null
+                        && response.body().code == 0 && profile != null
+                        && ((profile.name != null && !profile.name.isEmpty())
+                        || (profile.guid != null && !profile.guid.isEmpty()));
+                if (!person) {
+                    AppToast.show(HomeActivity.this, "获取详情失败");
+                    return;
+                }
+                if (item.title == null || item.title.isEmpty()) item.title = profile.name;
+                if (item.name == null || item.name.isEmpty()) item.name = profile.name;
+                openSearchedPerson(item);
+            }
+
+            @Override
+            public void onFailure(Call<ApiResponse<PersonProfile>> call, Throwable t) {
+                AppToast.show(HomeActivity.this, "获取详情失败");
+            }
+        });
+    }
+
     private void openPerson(PersonCredit person) {
         if (person == null || person.personGuid == null || person.personGuid.isEmpty()) return;
         PersonFrame frame = new PersonFrame();
@@ -7727,7 +7794,7 @@ public class HomeActivity extends AppCompatActivity {
         if ((original == null || original.trim().isEmpty()) && frame.fallback != null) {
             original = frame.fallback.originalName;
         }
-        String photo = frame.profile != null ? frame.profile.profile : null;
+        String photo = frame.profile != null ? frame.profile.photoPath() : null;
         if ((photo == null || photo.isEmpty()) && frame.fallback != null) photo = frame.fallback.profilePath;
         String bio = frame.profile != null ? frame.profile.biography : null;
 
