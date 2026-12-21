@@ -246,6 +246,10 @@ public class HomeActivity extends AppCompatActivity {
     /** 离开前那一项的 guid，列表重画后仍能对上同一张卡片。 */
     private String lastFocusGuid;
     private boolean holdRememberedFocus;
+    /** 继续观看重画时焦点会被拆掉，画完后要回到原来那一张。 */
+    private boolean pendingContinueFocusRestore;
+    private String pendingContinueFocusGuid;
+    private int pendingContinueFocusIndex;
     private Button detailPlayBtn;
     private TextView detailOverview;
     private ViewGroup detailSeasonRow;
@@ -940,6 +944,9 @@ public class HomeActivity extends AppCompatActivity {
         homeEntryFocused = false;
         initialFocusPlaced = false;
         headerFocusedByUser = false;
+        pendingContinueFocusRestore = false;
+        pendingContinueFocusGuid = null;
+        holdRememberedFocus = false;
         detailPlayBtn = null;
         detailOverview = null;
         detailSeasonRow = null;
@@ -2344,6 +2351,7 @@ public class HomeActivity extends AppCompatActivity {
         String stamp = listStamp(items);
         if (stamp.equals(shownContinueKey) && cont.getChildCount() > 0) return;
         shownContinueKey = stamp;
+        armContinueFocusRestore(cont);
         cont.removeAllViews();
         cont.setVisibility(View.VISIBLE);
 
@@ -2376,6 +2384,7 @@ public class HomeActivity extends AppCompatActivity {
         cont.addView(hsv);
 
         new Handler(Looper.getMainLooper()).post(() -> loadImagesLazily(hsv, 0));
+        if (pendingContinueFocusRestore) scheduleContinueFocusRestore(0);
         if (showingOverview) wireOverviewFocus();
     }
 
@@ -2607,6 +2616,7 @@ public class HomeActivity extends AppCompatActivity {
         }
 
         final PlayListItem fi = item;
+        card.setTag(item);
         card.setOnClickListener(v -> launchPlayer(fi.guid, fi.title, fi.tvTitle != null ? fi.tvTitle : "",
                 fi.episodeNumber, fi.poster, fi.getCategoryLabel(),
                 fi.ts, fi.duration, fi.parentGuid));
@@ -2628,8 +2638,15 @@ public class HomeActivity extends AppCompatActivity {
         if (box == null) return;
         shownContinueKey = null;
         if (box.getChildCount() == 0 && box.getVisibility() == View.GONE) return;
+        armContinueFocusRestore(box);
         box.removeAllViews();
         box.setVisibility(View.GONE);
+        if (pendingContinueFocusRestore) {
+            pendingContinueFocusRestore = false;
+            pendingContinueFocusGuid = null;
+            holdRememberedFocus = false;
+        }
+        if (showingOverview) wireOverviewFocus();
     }
 
     private int firstLibHeaderId() {
@@ -7190,6 +7207,73 @@ public class HomeActivity extends AppCompatActivity {
         return moviesContainer != null ? moviesContainer.findViewWithTag(tag) : null;
     }
 
+    /** 继续观看重画前先记下焦点。拆掉卡片后系统常把焦点丢到我的媒体，不能当成用户自己移过去的。 */
+    private void armContinueFocusRestore(LinearLayout box) {
+        if (!isTelevision() || !showingOverview || box == null) return;
+        View focused = getCurrentFocus();
+        boolean inRow = focused != null && isDescendantOf(focused, box);
+        boolean remembered = "continue_watching".equals(lastFocusSectionTag)
+                && (focused == null || isHomeHeader(focused) || inRow);
+        if (!inRow && !remembered) return;
+        pendingContinueFocusRestore = true;
+        pendingContinueFocusGuid = inRow ? focusIdentity(focused) : lastFocusGuid;
+        if (pendingContinueFocusGuid == null) pendingContinueFocusGuid = lastFocusGuid;
+        pendingContinueFocusIndex = lastFocusIndexInSection;
+        if (inRow) {
+            rememberFocusSection(focused);
+            List<View> items = TvFocus.collectAllFocusables(box);
+            int idx = focusIndexIn(items, focused, box);
+            if (idx >= 0) pendingContinueFocusIndex = idx;
+            pendingContinueFocusGuid = focusIdentity(focused);
+        }
+        holdRememberedFocus = true;
+        parkFocusOutside(box);
+    }
+
+    private void scheduleContinueFocusRestore(int tries) {
+        if (!pendingContinueFocusRestore || moviesContainer == null) return;
+        moviesContainer.post(() -> {
+            if (!pendingContinueFocusRestore) return;
+            if (restoreContinueFocusNow()) return;
+            if (tries >= 6) {
+                pendingContinueFocusRestore = false;
+                pendingContinueFocusGuid = null;
+                holdRememberedFocus = false;
+                return;
+            }
+            scheduleContinueFocusRestore(tries + 1);
+        });
+    }
+
+    /** 继续观看重画后，把焦点放回原来那一张；那一张没了就落到同一位置。 */
+    private boolean restoreContinueFocusNow() {
+        if (!pendingContinueFocusRestore) return false;
+        LinearLayout box = findContinueWatchingBox();
+        if (box == null || box.getVisibility() != View.VISIBLE) return false;
+        View target = null;
+        if (pendingContinueFocusGuid != null) {
+            target = findFocusByIdentity(box, pendingContinueFocusGuid);
+        }
+        List<View> cards = TvFocus.collectVisibleFocusables(box);
+        if (!isUsableFocus(target)) {
+            if (cards.isEmpty()) return false;
+            int idx = Math.min(Math.max(0, pendingContinueFocusIndex), cards.size() - 1);
+            target = cards.get(idx);
+        }
+        if (!isUsableFocus(target)) return false;
+        requestFocusQuiet(target);
+        if (!target.isFocused()) return false;
+        pendingContinueFocusRestore = false;
+        pendingContinueFocusGuid = null;
+        holdRememberedFocus = false;
+        lastContentFocus = target;
+        rememberFocusSection(target);
+        homeEntryFocused = true;
+        initialFocusPlaced = true;
+        headerFocusedByUser = false;
+        return true;
+    }
+
     private List<View> continueCards() {
         LinearLayout box = findContinueWatchingBox();
         if (box == null || box.getVisibility() != View.VISIBLE) return Collections.emptyList();
@@ -7231,6 +7315,10 @@ public class HomeActivity extends AppCompatActivity {
     private void restoreOverviewFocus() {
         if (pendingReturnFocus != null || pendingReturnGuid != null) {
             applyReturnFocus();
+            return;
+        }
+        if (pendingContinueFocusRestore) {
+            if (!restoreContinueFocusNow()) scheduleContinueFocusRestore(0);
             return;
         }
         if (suppressBrowseAutoFocus) return;
