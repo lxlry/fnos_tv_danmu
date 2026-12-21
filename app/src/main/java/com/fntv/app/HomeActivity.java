@@ -1670,14 +1670,40 @@ public class HomeActivity extends AppCompatActivity {
 
     private void showCarousel(List<PlayListItem> items, boolean enrich) {
         carouselLoaded = true;
+        List<PlayListItem> next = items == null
+                ? new ArrayList<PlayListItem>()
+                : new ArrayList<PlayListItem>(items);
+        // 片子和顺序没变就留着当前画面。详情补全会改评分、年份、海报，不能据此整页重画。
+        boolean sameSlides = heroBoundStamp != null
+                && sameCarousel(cachedCarousel, next)
+                && heroImages.size() == next.size()
+                && heroRoot != null
+                && heroPager != null;
         cachedCarousel.clear();
-        cachedCarousel.addAll(items);
-        heroBoundStamp = null;
+        cachedCarousel.addAll(next);
+        if (sameSlides) {
+            heroBoundStamp = listStamp(cachedCarousel);
+            syncHeroTimer();
+            return;
+        }
         if (showingOverview && heroRoot != null) bindHeroContent();
         if (enrich) {
-            for (PlayListItem item : items) enrichCarouselItem(item);
+            for (PlayListItem item : next) enrichCarouselItem(item);
         }
         syncHeroTimer();
+    }
+
+    /** 轮播是否还是这一组片子、这一顺序。 */
+    private static boolean sameCarousel(List<PlayListItem> current, List<PlayListItem> next) {
+        if (current == null || next == null || current.size() != next.size()) return false;
+        for (int i = 0; i < current.size(); i++) {
+            PlayListItem left = current.get(i);
+            PlayListItem right = next.get(i);
+            if (left == null || right == null || left.guid == null || !left.guid.equals(right.guid)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void enrichCarouselItem(final PlayListItem item) {
