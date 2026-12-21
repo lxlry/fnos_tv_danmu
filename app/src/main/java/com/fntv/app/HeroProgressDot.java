@@ -9,12 +9,12 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.view.View;
 
-/** 首页 banner 指示点：当前胶囊空心起步，8 秒内填满；未选中为半透明实心白圆。 */
+/** 首页 banner 指示点：未选中半透明白圆；当前拉长为同色胶囊，8 秒内填满。 */
 public class HeroProgressDot extends View {
-    private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private static final int TRACK_COLOR = 0x61FFFFFF;
+    private static final int SHADOW_COLOR = 0x7A000000;
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF bounds = new RectF();
-    private final RectF inner = new RectF();
     private final Path clip = new Path();
     private boolean active;
     private float progress;
@@ -33,10 +33,8 @@ public class HeroProgressDot extends View {
 
     public HeroProgressDot(Context context) {
         super(context);
-        strokePaint.setStyle(Paint.Style.STROKE);
-        strokePaint.setColor(0xFFFFFFFF);
         fillPaint.setStyle(Paint.Style.FILL);
-        fillPaint.setColor(0xFFFFFFFF);
+        fillPaint.setColor(TRACK_COLOR);
         setLayerType(LAYER_TYPE_SOFTWARE, null);
         if (Build.VERSION.SDK_INT >= 29) setForceDarkAllowed(false);
         setActive(false);
@@ -78,37 +76,39 @@ public class HeroProgressDot extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         float density = getResources().getDisplayMetrics().density;
-        if (!active) {
-            fillPaint.setColor(0x61FFFFFF);
-            fillPaint.setShadowLayer(4f * density, 0f, 1f * density, 0x7A000000);
-            float radius = Math.min(3.5f * density, Math.min(getWidth(), getHeight()) / 2f);
-            canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, radius, fillPaint);
-            fillPaint.clearShadowLayer();
-            fillPaint.setColor(0xFFFFFFFF);
-            return;
+        float pad = 5f * density;
+        float coreH = Math.min(7f * density, getHeight());
+        float top = (getHeight() - coreH) / 2f;
+        float left;
+        float right;
+        if (active) {
+            left = Math.min(pad, getWidth() / 2f);
+            right = Math.max(left, getWidth() - left);
+        } else {
+            left = (getWidth() - coreH) / 2f;
+            right = left + coreH;
         }
-        float stroke = Math.max(1f, density * 1.5f);
-        strokePaint.setStrokeWidth(stroke);
-        float inset = stroke / 2f;
-        bounds.set(inset, inset, getWidth() - inset, getHeight() - inset);
+        bounds.set(left, top, right, top + coreH);
         float radius = bounds.height() / 2f;
-        canvas.drawRoundRect(bounds, radius, radius, strokePaint);
-        if (progress <= 0f) return;
 
-        float innerInset = stroke;
-        inner.set(innerInset, innerInset, getWidth() - innerInset, getHeight() - innerInset);
-        if (inner.width() <= 0f || inner.height() <= 0f) return;
-        float innerRadius = inner.height() / 2f;
+        fillPaint.setColor(TRACK_COLOR);
+        fillPaint.setShadowLayer(4f * density, 0f, 1f * density, SHADOW_COLOR);
+        canvas.drawRoundRect(bounds, radius, radius, fillPaint);
+        fillPaint.clearShadowLayer();
+
+        if (!active || progress <= 0f) return;
+
+        fillPaint.setColor(0xFFFFFFFF);
         clip.reset();
-        addRoundRect(clip, inner, innerRadius);
+        addRoundRect(clip, bounds, radius);
         canvas.save();
         canvas.clipPath(clip);
-        canvas.drawRect(inner.left, inner.top, inner.left + inner.width() * progress, inner.bottom, fillPaint);
+        canvas.drawRect(bounds.left, bounds.top, bounds.left + bounds.width() * progress, bounds.bottom, fillPaint);
         canvas.restore();
         if (progress >= 1f) {
-            bounds.set(0f, 0f, getWidth(), getHeight());
-            canvas.drawRoundRect(bounds, getHeight() / 2f, getHeight() / 2f, fillPaint);
+            canvas.drawRoundRect(bounds, radius, radius, fillPaint);
         }
+        fillPaint.setColor(TRACK_COLOR);
     }
 
     private static void addRoundRect(Path path, RectF rect, float radius) {

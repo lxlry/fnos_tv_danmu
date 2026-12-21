@@ -2122,17 +2122,10 @@ public class HomeActivity extends AppCompatActivity {
             boolean on = i == heroIndex;
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) dot.getLayoutParams();
             int pad = dp(5);
-            if (on) {
-                lp.width = dp(18);
-                lp.height = dp(7);
-                lp.leftMargin = dp(3);
-                lp.rightMargin = dp(3);
-            } else {
-                lp.width = dp(7) + pad * 2;
-                lp.height = dp(7) + pad * 2;
-                lp.leftMargin = dp(3) - pad;
-                lp.rightMargin = dp(3) - pad;
-            }
+            lp.width = (on ? dp(18) : dp(7)) + pad * 2;
+            lp.height = dp(7) + pad * 2;
+            lp.leftMargin = dp(3) - pad;
+            lp.rightMargin = dp(3) - pad;
             dot.setLayoutParams(lp);
             dot.setActive(on);
         }
