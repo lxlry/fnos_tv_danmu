@@ -1,9 +1,14 @@
 package com.fntv.app;
 
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.animation.DecelerateInterpolator;
+import android.view.animation.LinearInterpolator;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 
@@ -21,13 +26,13 @@ public class HeroPager extends HorizontalScrollView {
     private int pageCount;
     private boolean loop;
     private boolean snapped;
-    private int pendingX = -1;
-    private int pendingJumpX = -1;
     private float downX;
     private float downY;
     private boolean horizontalDrag;
     private boolean tapCandidate;
     private final int touchSlop;
+    private ValueAnimator scrollAnim;
+    private ValueAnimator swingAnim;
 
     public HeroPager(Context context) {
         this(context, null);
@@ -54,9 +59,8 @@ public class HeroPager extends HorizontalScrollView {
      *             [末张副本, 第1张, …, 末张, 第1张副本]
      */
     public void setPages(java.util.List<View> pages, boolean loop) {
+        cancelMotion();
         strip.removeAllViews();
-        pendingX = -1;
-        pendingJumpX = -1;
         pageCount = pages == null ? 0 : pages.size();
         this.loop = loop && pageCount > 2;
         if (pages != null) {
@@ -120,32 +124,111 @@ public class HeroPager extends HorizontalScrollView {
         physical = Math.max(0, Math.min(pageCount - 1, physical));
         int x = physical * width;
         int jump = unwrap(physical) * width;
-        if (!smooth || jump == x || Math.abs(getScrollX() - x) <= 2) {
-            pendingX = -1;
-            pendingJumpX = -1;
+        if (!smooth || Math.abs(getScrollX() - x) <= 2) {
+            cancelMotion();
             scrollTo(jump, 0);
             return;
         }
-        pendingX = x;
-        pendingJumpX = jump;
-        smoothScrollTo(x, 0);
+        animateScrollTo(x, jump);
+    }
+
+    private void animateScrollTo(final int targetX, final int jumpX) {
+        cancelMotion();
+        final int startX = getScrollX();
+        final int direction = targetX >= startX ? 1 : -1;
+        int distance = Math.abs(targetX - startX);
+        long duration = Math.min(420, Math.max(280, distance / 3));
+        scrollAnim = ValueAnimator.ofInt(startX, targetX);
+        scrollAnim.setDuration(duration);
+        scrollAnim.setInterpolator(new DecelerateInterpolator(1.5f));
+        scrollAnim.addUpdateListener(animation -> scrollTo((Integer) animation.getAnimatedValue(), 0));
+        scrollAnim.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                scrollAnim = null;
+                if (cancelled) return;
+                if (jumpX != getScrollX()) scrollTo(jumpX, 0);
+                startSwing(jumpX, direction);
+            }
+        });
+        scrollAnim.start();
+    }
+
+    /** 滑到整页后再左右轻摆一下，避免停住时太硬。 */
+    private void startSwing(final int targetX, final int direction) {
+        cancelSwing();
+        final int amplitude = Math.max(1, Math.round(18 * getResources().getDisplayMetrics().density));
+        swingAnim = ValueAnimator.ofFloat(0f, 1f);
+        swingAnim.setDuration(420);
+        swingAnim.setInterpolator(new LinearInterpolator());
+        swingAnim.addUpdateListener(animation -> {
+            float t = (Float) animation.getAnimatedValue();
+            float decay = (1f - t) * (1f - t);
+            float wave = (float) Math.sin(t * Math.PI * 3f);
+            int offset = Math.round(direction * amplitude * wave * decay);
+            scrollTo(clampScroll(targetX + offset), 0);
+        });
+        swingAnim.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                swingAnim = null;
+                if (!cancelled) scrollTo(targetX, 0);
+            }
+        });
+        swingAnim.start();
+    }
+
+    private int clampScroll(int x) {
+        int max = Math.max(0, strip.getWidth() - getWidth());
+        return Math.max(0, Math.min(max, x));
+    }
+
+    private void cancelMotion() {
+        if (scrollAnim != null) {
+            scrollAnim.cancel();
+            scrollAnim = null;
+        }
+        cancelSwing();
+    }
+
+    private void cancelSwing() {
+        if (swingAnim != null) {
+            swingAnim.cancel();
+            swingAnim = null;
+        }
     }
 
     @Override
-    protected void onScrollChanged(int l, int t, int oldl, int oldt) {
-        super.onScrollChanged(l, t, oldl, oldt);
-        if (pendingX >= 0 && Math.abs(l - pendingX) <= 2) {
-            int jump = pendingJumpX;
-            pendingX = -1;
-            pendingJumpX = -1;
-            if (jump >= 0 && jump != l) scrollTo(jump, 0);
-        }
+    public void computeScroll() {
+        if (scrollAnim != null || swingAnim != null) return;
+        super.computeScroll();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        cancelMotion();
+        super.onDetachedFromWindow();
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         if (w > 0 && w != oldw) {
+            cancelMotion();
             strip.requestLayout();
             int physical = oldw > 0 ? Math.round(getScrollX() / (float) oldw) : (loop ? 1 : 0);
             int x = unwrap(physical) * w;
@@ -158,8 +241,7 @@ public class HeroPager extends HorizontalScrollView {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 snapped = false;
-                pendingX = -1;
-                pendingJumpX = -1;
+                cancelMotion();
                 tapCandidate = true;
                 downX = ev.getX();
                 downY = ev.getY();
@@ -177,7 +259,6 @@ public class HeroPager extends HorizontalScrollView {
                 boolean handled = super.onTouchEvent(ev);
                 if (!snapped) settle();
                 if (listener != null) listener.onUserHold(false);
-                if (tap && listener != null) listener.onTap();
                 return handled;
             default:
                 break;

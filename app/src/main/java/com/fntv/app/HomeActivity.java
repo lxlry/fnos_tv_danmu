@@ -131,6 +131,7 @@ public class HomeActivity extends AppCompatActivity {
     private String heroBoundStamp;
     private boolean heroHold;
     private boolean heroTouchHold;
+    private static final long HERO_INTERVAL_MS = 8000;
     private final Handler heroHandler = new Handler(Looper.getMainLooper());
     private final Runnable heroTick = new Runnable() {
         @Override public void run() { advanceHero(); }
@@ -549,6 +550,7 @@ public class HomeActivity extends AppCompatActivity {
     @Override
     protected void onPause() {
         heroHandler.removeCallbacks(heroTick);
+        stopHeroDotFill();
         if (updateManager != null) updateManager.setInForeground(false);
         super.onPause();
     }
@@ -2113,7 +2115,7 @@ public class HomeActivity extends AppCompatActivity {
         if (heroDots.getChildCount() != count) {
             heroDots.removeAllViews();
             for (int i = 0; i < count; i++) {
-                View dot = new View(this);
+                HeroProgressDot dot = new HeroProgressDot(this);
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(7), dp(7));
                 lp.leftMargin = dp(3);
                 lp.rightMargin = dp(3);
@@ -2122,17 +2124,35 @@ public class HomeActivity extends AppCompatActivity {
             }
         }
         for (int i = 0; i < heroDots.getChildCount(); i++) {
-            View dot = heroDots.getChildAt(i);
+            View child = heroDots.getChildAt(i);
+            if (!(child instanceof HeroProgressDot)) continue;
+            HeroProgressDot dot = (HeroProgressDot) child;
             boolean on = i == heroIndex;
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) dot.getLayoutParams();
             lp.width = on ? dp(18) : dp(7);
             dot.setLayoutParams(lp);
-            GradientDrawable shape = new GradientDrawable();
-            shape.setCornerRadius(dp(8));
-            shape.setColor(on ? 0xFFFFFFFF : 0x66FFFFFF);
-            dot.setBackground(shape);
+            dot.setActive(on);
         }
         heroDots.setVisibility(count > 1 ? View.VISIBLE : View.GONE);
+    }
+
+    private void startHeroDotFill() {
+        stopHeroDotFill();
+        if (heroDots == null || heroIndex < 0 || heroIndex >= heroDots.getChildCount()) return;
+        View child = heroDots.getChildAt(heroIndex);
+        if (child instanceof HeroProgressDot) {
+            ((HeroProgressDot) child).startFill(HERO_INTERVAL_MS);
+        }
+    }
+
+    private void stopHeroDotFill() {
+        if (heroDots == null) return;
+        for (int i = 0; i < heroDots.getChildCount(); i++) {
+            View child = heroDots.getChildAt(i);
+            if (child instanceof HeroProgressDot) {
+                ((HeroProgressDot) child).stopFill(true);
+            }
+        }
     }
 
     private boolean heroSeriesLaunching;
@@ -2319,9 +2339,11 @@ public class HomeActivity extends AppCompatActivity {
 
     private void syncHeroTimer() {
         heroHandler.removeCallbacks(heroTick);
+        stopHeroDotFill();
         if (showingOverview && currentTab == 0 && cachedCarousel.size() > 1
                 && !heroHold && !heroTouchHold) {
-            heroHandler.postDelayed(heroTick, 8000);
+            heroHandler.postDelayed(heroTick, HERO_INTERVAL_MS);
+            startHeroDotFill();
         }
     }
 
