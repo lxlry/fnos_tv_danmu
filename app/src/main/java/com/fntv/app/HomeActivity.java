@@ -125,8 +125,6 @@ public class HomeActivity extends AppCompatActivity {
     private final Map<String, String> genreNames = new HashMap<>();
     private boolean genreNamesRequested;
     private final List<ImageView> heroImages = new ArrayList<>();
-    private ImageView heroCloneFirst;
-    private ImageView heroCloneLast;
     private int heroIndex;
     private String heroBoundStamp;
     private boolean heroHold;
@@ -1813,6 +1811,8 @@ public class HomeActivity extends AppCompatActivity {
         info.setOrientation(LinearLayout.VERTICAL);
         info.setGravity(Gravity.CENTER_HORIZONTAL);
         info.setPadding(dp(28), dp(12), dp(28), dp(20));
+        info.setClipChildren(false);
+        info.setClipToPadding(false);
 
         heroLogo = new ImageView(this);
         LinearLayout.LayoutParams logoLp = new LinearLayout.LayoutParams(
@@ -1862,12 +1862,14 @@ public class HomeActivity extends AppCompatActivity {
 
         heroDots = new LinearLayout(this);
         LinearLayout.LayoutParams dotsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(7));
         dotsLp.topMargin = dp(12);
         dotsLp.gravity = Gravity.CENTER_HORIZONTAL;
         heroDots.setLayoutParams(dotsLp);
         heroDots.setOrientation(LinearLayout.HORIZONTAL);
         heroDots.setGravity(Gravity.CENTER);
+        heroDots.setClipChildren(false);
+        heroDots.setClipToPadding(false);
         info.addView(heroDots);
 
         frame.addView(info);
@@ -1932,22 +1934,13 @@ public class HomeActivity extends AppCompatActivity {
 
     private void rebuildHeroPages() {
         heroImages.clear();
-        heroCloneFirst = null;
-        heroCloneLast = null;
         List<View> pages = new ArrayList<>();
         for (PlayListItem item : cachedCarousel) {
             ImageView image = makeHeroStill(item);
             heroImages.add(image);
             pages.add(image);
         }
-        boolean loop = pages.size() > 1;
-        if (loop) {
-            heroCloneLast = makeHeroStill(cachedCarousel.get(cachedCarousel.size() - 1));
-            heroCloneFirst = makeHeroStill(cachedCarousel.get(0));
-            pages.add(0, heroCloneLast);
-            pages.add(heroCloneFirst);
-        }
-        if (heroPager != null) heroPager.setPages(pages, loop);
+        if (heroPager != null) heroPager.setPages(pages, pages.size() > 1);
     }
 
     private ImageView makeHeroStill(PlayListItem item) {
@@ -1967,8 +1960,6 @@ public class HomeActivity extends AppCompatActivity {
         if (index < 0 || index >= heroImages.size()) return;
         String url = makeImageUrl(item.backdropPath(), 1280);
         applyHeroStill(heroImages.get(index), url);
-        if (index == 0) applyHeroStill(heroCloneFirst, url);
-        if (index == heroImages.size() - 1) applyHeroStill(heroCloneLast, url);
         if (index == heroIndex) bindHeroTexts(item);
     }
 
@@ -2116,9 +2107,10 @@ public class HomeActivity extends AppCompatActivity {
             heroDots.removeAllViews();
             for (int i = 0; i < count; i++) {
                 HeroProgressDot dot = new HeroProgressDot(this);
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(7), dp(7));
-                lp.leftMargin = dp(3);
-                lp.rightMargin = dp(3);
+                int pad = dp(5);
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(7) + pad * 2, dp(7) + pad * 2);
+                lp.leftMargin = dp(3) - pad;
+                lp.rightMargin = dp(3) - pad;
                 dot.setLayoutParams(lp);
                 heroDots.addView(dot);
             }
@@ -2129,7 +2121,18 @@ public class HomeActivity extends AppCompatActivity {
             HeroProgressDot dot = (HeroProgressDot) child;
             boolean on = i == heroIndex;
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) dot.getLayoutParams();
-            lp.width = on ? dp(18) : dp(7);
+            int pad = dp(5);
+            if (on) {
+                lp.width = dp(18);
+                lp.height = dp(7);
+                lp.leftMargin = dp(3);
+                lp.rightMargin = dp(3);
+            } else {
+                lp.width = dp(7) + pad * 2;
+                lp.height = dp(7) + pad * 2;
+                lp.leftMargin = dp(3) - pad;
+                lp.rightMargin = dp(3) - pad;
+            }
             dot.setLayoutParams(lp);
             dot.setActive(on);
         }

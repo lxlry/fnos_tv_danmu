@@ -7,12 +7,15 @@ import android.content.Context;
 import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.animation.Interpolator;
-import android.widget.HorizontalScrollView;
-import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 
-/** 一屏一张的横向海报。松手或甩动都停在整页上；多于一张时首尾循环。 */
-public class HeroPager extends HorizontalScrollView {
+/**
+ * 首页 banner：双层叠图切页。新图盖在旧图上推入，弹簧过冲时不会露出再下一张。
+ * 多于一张时首尾循环。
+ */
+public class HeroPager extends FrameLayout {
 
     public interface Listener {
         void onPageSettled(int index);
@@ -20,20 +23,24 @@ public class HeroPager extends HorizontalScrollView {
         void onTap();
     }
 
-    private final PageStrip strip;
+    private final java.util.ArrayList<View> pages = new java.util.ArrayList<>();
     private Listener listener;
-    private int pageCount;
     private boolean loop;
-    private boolean snapped;
+    private int index;
+    private int pendingIndex = -1;
+    private ValueAnimator scrollAnim;
     private float downX;
     private float downY;
+    private float dragDx;
     private boolean horizontalDrag;
+    private boolean dragging;
     private boolean tapCandidate;
     private final int touchSlop;
-    private ValueAnimator scrollAnim;
     /** AniBox 放映厅银幕弹簧：ζ=0.72，首峰过冲约 3.84%，随后收回停稳。 */
     private static final Interpolator STAGE_SPRING = new StageSpringInterpolator();
     private static final long STAGE_SPRING_MS = 960;
+    private static final float BLEED = 0.07f;
+    private static final float EXIT_SHIFT = 0.20f;
 
     public HeroPager(Context context) {
         this(context, null);
@@ -41,111 +48,83 @@ public class HeroPager extends HorizontalScrollView {
 
     public HeroPager(Context context, AttributeSet attrs) {
         super(context, attrs);
-        setHorizontalScrollBarEnabled(false);
-        setOverScrollMode(OVER_SCROLL_NEVER);
-        setFillViewport(true);
+        setClipChildren(true);
+        setClipToPadding(true);
         setFocusable(false);
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         touchSlop = android.view.ViewConfiguration.get(context).getScaledTouchSlop();
-        strip = new PageStrip(context);
-        addView(strip, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.MATCH_PARENT));
     }
 
     public void setListener(Listener listener) {
         this.listener = listener;
     }
 
-    /**
-     * @param loop 为 true 时 pages 须在真实页前后各多放一张衔接页：
-     *             [末张副本, 第1张, …, 末张, 第1张副本]
-     */
-    public void setPages(java.util.List<View> pages, boolean loop) {
+    public void setPages(java.util.List<View> next, boolean loop) {
         cancelMotion();
-        strip.removeAllViews();
-        pageCount = pages == null ? 0 : pages.size();
-        this.loop = loop && pageCount > 2;
-        if (pages != null) {
-            for (View page : pages) {
-                strip.addView(page, new LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT));
-            }
-        }
-        scrollTo(0, 0);
-        requestLayout();
-        post(() -> {
-            int width = getWidth();
-            if (width > 0 && this.loop) scrollTo(width, 0);
-        });
+        detachAllPages();
+        pages.clear();
+        if (next != null) pages.addAll(next);
+        this.loop = loop && pages.size() > 1;
+        index = 0;
+        pendingIndex = -1;
+        showIdle(index);
     }
 
     public void setPages(java.util.List<View> pages) {
         setPages(pages, false);
     }
 
-    public void scrollToPage(int index, boolean smooth) {
-        int width = getWidth();
-        if (width <= 0) {
-            post(() -> scrollToPage(index, smooth));
+    public void scrollToPage(int target, boolean smooth) {
+        if (pages.isEmpty()) return;
+        int count = pages.size();
+        int safe = (target % count + count) % count;
+        if (safe == index && pendingIndex < 0 && scrollAnim == null && !dragging) {
+            showIdle(index);
             return;
         }
-        int logicalCount = logicalCount();
-        if (logicalCount <= 0) return;
-        int safe = (index % logicalCount + logicalCount) % logicalCount;
-        int physical = loop ? safe + 1 : safe;
-        if (loop && smooth) {
-            int current = toLogical(Math.round(getScrollX() / (float) width));
-            if (current == logicalCount - 1 && safe == 0) physical = pageCount - 1;
-            else if (current == 0 && safe == logicalCount - 1) physical = 0;
+        int dir = slideDir(index, safe);
+        if (getWidth() <= 0) {
+            post(() -> scrollToPage(safe, smooth));
+            return;
         }
-        scrollPhysical(physical, smooth);
-    }
-
-    private int logicalCount() {
-        if (pageCount <= 0) return 0;
-        return loop ? pageCount - 2 : pageCount;
-    }
-
-    private int toLogical(int physical) {
-        if (!loop) return Math.max(0, Math.min(pageCount - 1, physical));
-        if (physical <= 0) return pageCount - 3;
-        if (physical >= pageCount - 1) return 0;
-        return physical - 1;
-    }
-
-    /** 衔接页和真实页是同一张图，动画结束后跳回真实页，下次还能继续滑。 */
-    private int unwrap(int physical) {
-        if (!loop) return physical;
-        if (physical <= 0) return pageCount - 2;
-        if (physical >= pageCount - 1) return 1;
-        return physical;
-    }
-
-    private void scrollPhysical(int physical, boolean smooth) {
-        int width = getWidth();
-        if (width <= 0 || pageCount <= 0) return;
-        physical = Math.max(0, Math.min(pageCount - 1, physical));
-        int x = physical * width;
-        int jump = unwrap(physical) * width;
-        if (!smooth || Math.abs(getScrollX() - x) <= 2) {
+        if (!smooth) {
             cancelMotion();
-            scrollTo(jump, 0);
+            index = safe;
+            pendingIndex = -1;
+            showIdle(index);
             return;
         }
-        animateScrollTo(x, jump);
+        animateTo(safe, dir, 0f);
     }
 
-    private void animateScrollTo(final int targetX, final int jumpX) {
+    private int slideDir(int from, int to) {
+        if (from == to) return 1;
+        if (loop) {
+            if (from == pages.size() - 1 && to == 0) return 1;
+            if (from == 0 && to == pages.size() - 1) return -1;
+        }
+        return to > from ? 1 : -1;
+    }
+
+    private void animateTo(final int target, final int dir, float startProgress) {
         cancelMotion();
-        final int startX = getScrollX();
-        final int width = Math.max(getWidth(), 1);
-        int distance = Math.abs(targetX - startX);
-        long duration = Math.max(560, Math.min(STAGE_SPRING_MS, Math.round(STAGE_SPRING_MS * distance / (float) width)));
-        scrollAnim = ValueAnimator.ofFloat(0f, 1f);
+        if (target == index && startProgress <= 0f) {
+            showIdle(index);
+            return;
+        }
+        pendingIndex = target;
+        preparePair(index, target, dir);
+        final View outgoing = pages.get(index);
+        final View incoming = pages.get(target);
+        final float travel = Math.max(getWidth(), 1);
+        final float from = Math.max(0f, Math.min(1f, startProgress));
+        long duration = Math.max(420, Math.round(STAGE_SPRING_MS * (1f - from)));
+        scrollAnim = ValueAnimator.ofFloat(from, 1f);
         scrollAnim.setDuration(duration);
         scrollAnim.setInterpolator(STAGE_SPRING);
         scrollAnim.addUpdateListener(animation -> {
             float t = (Float) animation.getAnimatedValue();
-            int x = Math.round(startX + (targetX - startX) * t);
-            scrollTo(clampScroll(x), 0);
+            applyTransition(outgoing, incoming, dir, travel, t);
         });
         scrollAnim.addListener(new AnimatorListenerAdapter() {
             private boolean cancelled;
@@ -159,15 +138,61 @@ public class HeroPager extends HorizontalScrollView {
             public void onAnimationEnd(Animator animation) {
                 scrollAnim = null;
                 if (cancelled) return;
-                scrollTo(jumpX, 0);
+                index = target;
+                pendingIndex = -1;
+                showIdle(index);
             }
         });
         scrollAnim.start();
     }
 
-    private int clampScroll(int x) {
-        int max = Math.max(0, strip.getWidth() - getWidth());
-        return Math.max(0, Math.min(max, x));
+    private void applyTransition(View outgoing, View incoming, int dir, float travel, float t) {
+        if (incoming != null) {
+            incoming.setTranslationX(dir * travel * (1f - t));
+        }
+        if (outgoing != null && outgoing != incoming) {
+            float exitT = Math.max(0f, Math.min(1f, t));
+            outgoing.setTranslationX(-dir * travel * EXIT_SHIFT * exitT);
+        }
+    }
+
+    private void preparePair(int from, int to, int dir) {
+        detachAllPages();
+        View outgoing = pages.get(from);
+        View incoming = pages.get(to);
+        attach(outgoing);
+        if (incoming != outgoing) attach(incoming);
+        outgoing.setTranslationX(0f);
+        if (incoming != outgoing) {
+            incoming.setTranslationX(dir * Math.max(getWidth(), 1));
+            incoming.bringToFront();
+        }
+    }
+
+    private void showIdle(int pageIndex) {
+        detachAllPages();
+        if (pages.isEmpty()) return;
+        int safe = Math.max(0, Math.min(pages.size() - 1, pageIndex));
+        View page = pages.get(safe);
+        attach(page);
+        page.setTranslationX(0f);
+    }
+
+    private void attach(View page) {
+        if (page == null) return;
+        if (page.getParent() instanceof ViewGroup) {
+            ((ViewGroup) page.getParent()).removeView(page);
+        }
+        addView(page, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+    }
+
+    private void detachAllPages() {
+        for (int i = 0; i < pages.size(); i++) {
+            View page = pages.get(i);
+            page.setTranslationX(0f);
+            if (page.getParent() == this) removeView(page);
+        }
+        removeAllViews();
     }
 
     private void cancelMotion() {
@@ -175,6 +200,196 @@ public class HeroPager extends HorizontalScrollView {
             scrollAnim.cancel();
             scrollAnim = null;
         }
+        if (pendingIndex >= 0) {
+            index = pendingIndex;
+            pendingIndex = -1;
+        }
+        dragging = false;
+        dragDx = 0f;
+    }
+
+    @Override
+    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+        int bleedX = Math.round(getMeasuredWidth() * BLEED);
+        int childW = MeasureSpec.makeMeasureSpec(getMeasuredWidth() + bleedX * 2, MeasureSpec.EXACTLY);
+        int childH = MeasureSpec.makeMeasureSpec(getMeasuredHeight(), MeasureSpec.EXACTLY);
+        for (int i = 0; i < getChildCount(); i++) {
+            getChildAt(i).measure(childW, childH);
+        }
+    }
+
+    @Override
+    protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
+        int width = right - left;
+        int height = bottom - top;
+        int bleedX = Math.round(width * BLEED);
+        for (int i = 0; i < getChildCount(); i++) {
+            View child = getChildAt(i);
+            child.layout(-bleedX, 0, width + bleedX, height);
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        cancelMotion();
+        super.onDetachedFromWindow();
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        if (w > 0 && w != oldw && scrollAnim == null && !dragging) {
+            showIdle(index);
+        }
+    }
+
+    @Override
+    public boolean onInterceptTouchEvent(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                downX = ev.getX();
+                downY = ev.getY();
+                horizontalDrag = false;
+                break;
+            case MotionEvent.ACTION_MOVE:
+                float dx = Math.abs(ev.getX() - downX);
+                float dy = Math.abs(ev.getY() - downY);
+                if (dy > touchSlop && dy > dx) return false;
+                if (dx > touchSlop && dx >= dy) {
+                    horizontalDrag = true;
+                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                    return true;
+                }
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                horizontalDrag = false;
+                break;
+            default:
+                break;
+        }
+        return horizontalDrag;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent ev) {
+        switch (ev.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                cancelMotion();
+                showIdle(index);
+                tapCandidate = true;
+                dragging = false;
+                dragDx = 0f;
+                downX = ev.getX();
+                downY = ev.getY();
+                if (listener != null) listener.onUserHold(true);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                float dx = ev.getX() - downX;
+                float dy = ev.getY() - downY;
+                if (Math.abs(dx) > touchSlop || Math.abs(dy) > touchSlop) tapCandidate = false;
+                if (pages.size() < 2) return true;
+                if (!dragging && Math.abs(dx) > touchSlop && Math.abs(dx) >= Math.abs(dy)) {
+                    dragging = true;
+                }
+                if (dragging) {
+                    dragDx = dx;
+                    followDrag(dx);
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                boolean tap = ev.getActionMasked() == MotionEvent.ACTION_UP && tapCandidate;
+                boolean wasDragging = dragging;
+                float released = dragDx;
+                dragging = false;
+                dragDx = 0f;
+                if (wasDragging) settleDrag(released);
+                if (listener != null) listener.onUserHold(false);
+                if (tap && listener != null) listener.onTap();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void followDrag(float dx) {
+        int dir = dx < 0 ? 1 : -1;
+        int target = neighbor(index, dir);
+        if (target == index) {
+            showIdle(index);
+            return;
+        }
+        preparePair(index, target, dir);
+        float travel = Math.max(getWidth(), 1);
+        float progress = Math.max(0f, Math.min(1f, Math.abs(dx) / travel));
+        applyTransition(pages.get(index), pages.get(target), dir, travel, progress);
+    }
+
+    private void settleDrag(float dx) {
+        int dir = dx < 0 ? 1 : -1;
+        int target = neighbor(index, dir);
+        float travel = Math.max(getWidth(), 1);
+        float progress = Math.max(0f, Math.min(1f, Math.abs(dx) / travel));
+        boolean fling = Math.abs(dx) > travel * 0.18f;
+        if (target != index && fling) {
+            int settled = target;
+            animateTo(settled, dir, progress);
+            if (listener != null) listener.onPageSettled(settled);
+        } else {
+            animateBack(dir, progress);
+        }
+    }
+
+    private void animateBack(final int dir, float startProgress) {
+        if (startProgress <= 0f || pages.size() < 2) {
+            showIdle(index);
+            return;
+        }
+        final int from = index;
+        final int target = neighbor(index, dir);
+        if (target == from) {
+            showIdle(index);
+            return;
+        }
+        pendingIndex = from;
+        preparePair(from, target, dir);
+        final View outgoing = pages.get(from);
+        final View incoming = pages.get(target);
+        final float travel = Math.max(getWidth(), 1);
+        scrollAnim = ValueAnimator.ofFloat(startProgress, 0f);
+        scrollAnim.setDuration(Math.max(280, Math.round(STAGE_SPRING_MS * startProgress)));
+        scrollAnim.setInterpolator(STAGE_SPRING);
+        scrollAnim.addUpdateListener(animation -> {
+            float t = (Float) animation.getAnimatedValue();
+            applyTransition(outgoing, incoming, dir, travel, t);
+        });
+        scrollAnim.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override
+            public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+            }
+
+            @Override
+            public void onAnimationEnd(Animator animation) {
+                scrollAnim = null;
+                if (cancelled) return;
+                pendingIndex = -1;
+                showIdle(index);
+            }
+        });
+        scrollAnim.start();
+    }
+
+    private int neighbor(int from, int dir) {
+        if (pages.size() < 2) return from;
+        int next = from + dir;
+        if (loop) return (next % pages.size() + pages.size()) % pages.size();
+        if (next < 0 || next >= pages.size()) return from;
+        return next;
     }
 
     /** 对齐 AniBox 放映厅 --sphot-spring-stage 的 33 点 linear() 采样。 */
@@ -194,149 +409,6 @@ public class HeroPager extends HorizontalScrollView {
             int i = (int) pos;
             float f = pos - i;
             return SAMPLES[i] + (SAMPLES[i + 1] - SAMPLES[i]) * f;
-        }
-    }
-
-    @Override
-    public void computeScroll() {
-        if (scrollAnim != null) return;
-        super.computeScroll();
-    }
-
-    @Override
-    protected void onDetachedFromWindow() {
-        cancelMotion();
-        super.onDetachedFromWindow();
-    }
-
-    @Override
-    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
-        super.onSizeChanged(w, h, oldw, oldh);
-        if (w > 0 && w != oldw) {
-            cancelMotion();
-            strip.requestLayout();
-            int physical = oldw > 0 ? Math.round(getScrollX() / (float) oldw) : (loop ? 1 : 0);
-            int x = unwrap(physical) * w;
-            post(() -> scrollTo(x, 0));
-        }
-    }
-
-    @Override
-    public boolean onTouchEvent(MotionEvent ev) {
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                snapped = false;
-                cancelMotion();
-                tapCandidate = true;
-                downX = ev.getX();
-                downY = ev.getY();
-                if (listener != null) listener.onUserHold(true);
-                break;
-            case MotionEvent.ACTION_MOVE:
-                if (Math.abs(ev.getX() - downX) > touchSlop || Math.abs(ev.getY() - downY) > touchSlop) {
-                    tapCandidate = false;
-                }
-                break;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                boolean tap = ev.getActionMasked() == MotionEvent.ACTION_UP && tapCandidate;
-                tapCandidate = false;
-                boolean handled = super.onTouchEvent(ev);
-                if (!snapped) settle();
-                if (listener != null) listener.onUserHold(false);
-                return handled;
-            default:
-                break;
-        }
-        return super.onTouchEvent(ev);
-    }
-
-    @Override
-    public void fling(int velocityX) {
-        int width = getWidth();
-        if (width <= 0 || pageCount <= 0) {
-            super.fling(velocityX);
-            return;
-        }
-        snapped = true;
-        int index = Math.round(getScrollX() / (float) width);
-        if (velocityX > 600) index++;
-        else if (velocityX < -600) index--;
-        index = Math.max(0, Math.min(pageCount - 1, index));
-        scrollPhysical(index, true);
-        if (listener != null) listener.onPageSettled(toLogical(index));
-    }
-
-    private void settle() {
-        int width = getWidth();
-        if (width <= 0 || pageCount <= 0) return;
-        int index = Math.round(getScrollX() / (float) width);
-        index = Math.max(0, Math.min(pageCount - 1, index));
-        scrollPhysical(index, true);
-        if (listener != null) listener.onPageSettled(toLogical(index));
-    }
-
-    @Override
-    public boolean onInterceptTouchEvent(MotionEvent ev) {
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                downX = ev.getX();
-                downY = ev.getY();
-                horizontalDrag = false;
-                break;
-            case MotionEvent.ACTION_MOVE:
-                float dx = Math.abs(ev.getX() - downX);
-                float dy = Math.abs(ev.getY() - downY);
-                if (dy > touchSlop && dy > dx) {
-                    return false;
-                }
-                if (dx > touchSlop && dx >= dy) {
-                    horizontalDrag = true;
-                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
-                }
-                break;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL:
-                horizontalDrag = false;
-                break;
-            default:
-                break;
-        }
-        if (!horizontalDrag && ev.getActionMasked() == MotionEvent.ACTION_MOVE) return false;
-        return super.onInterceptTouchEvent(ev);
-    }
-
-    private final class PageStrip extends LinearLayout {
-        PageStrip(Context context) {
-            super(context);
-            setOrientation(HORIZONTAL);
-        }
-
-        @Override
-        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-            int width = MeasureSpec.getSize(widthMeasureSpec);
-            int height = MeasureSpec.getSize(heightMeasureSpec);
-            if (width <= 0 && getParent() instanceof View) {
-                width = ((View) getParent()).getWidth();
-            }
-            int count = getChildCount();
-            int childW = MeasureSpec.makeMeasureSpec(Math.max(width, 0), MeasureSpec.EXACTLY);
-            int childH = MeasureSpec.makeMeasureSpec(Math.max(height, 0), MeasureSpec.EXACTLY);
-            for (int i = 0; i < count; i++) {
-                getChildAt(i).measure(childW, childH);
-            }
-            setMeasuredDimension(Math.max(width, 0) * Math.max(count, 1), Math.max(height, 0));
-        }
-
-        @Override
-        protected void onLayout(boolean changed, int l, int t, int r, int b) {
-            int width = getWidth() / Math.max(getChildCount(), 1);
-            int height = getHeight();
-            int x = 0;
-            for (int i = 0; i < getChildCount(); i++) {
-                getChildAt(i).layout(x, 0, x + width, height);
-                x += width;
-            }
         }
     }
 }

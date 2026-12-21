@@ -9,7 +9,7 @@ import android.os.Build;
 import android.os.SystemClock;
 import android.view.View;
 
-/** 首页 banner 指示点：当前胶囊空心起步，8 秒内填满；其余为空心白圆。 */
+/** 首页 banner 指示点：当前胶囊空心起步，8 秒内填满；未选中为半透明实心白圆。 */
 public class HeroProgressDot extends View {
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -78,13 +78,22 @@ public class HeroProgressDot extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         float density = getResources().getDisplayMetrics().density;
+        if (!active) {
+            fillPaint.setColor(0x61FFFFFF);
+            fillPaint.setShadowLayer(4f * density, 0f, 1f * density, 0x7A000000);
+            float radius = Math.min(3.5f * density, Math.min(getWidth(), getHeight()) / 2f);
+            canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, radius, fillPaint);
+            fillPaint.clearShadowLayer();
+            fillPaint.setColor(0xFFFFFFFF);
+            return;
+        }
         float stroke = Math.max(1f, density * 1.5f);
         strokePaint.setStrokeWidth(stroke);
         float inset = stroke / 2f;
         bounds.set(inset, inset, getWidth() - inset, getHeight() - inset);
         float radius = bounds.height() / 2f;
         canvas.drawRoundRect(bounds, radius, radius, strokePaint);
-        if (!active || progress <= 0f) return;
+        if (progress <= 0f) return;
 
         float innerInset = stroke;
         inner.set(innerInset, innerInset, getWidth() - innerInset, getHeight() - innerInset);
