@@ -8,7 +8,6 @@ import android.util.AttributeSet;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.DecelerateInterpolator;
-import android.view.animation.LinearInterpolator;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 
@@ -60,6 +59,7 @@ public class HeroPager extends HorizontalScrollView {
      */
     public void setPages(java.util.List<View> pages, boolean loop) {
         cancelMotion();
+        setVisualOffset(0f);
         strip.removeAllViews();
         pageCount = pages == null ? 0 : pages.size();
         this.loop = loop && pageCount > 2;
@@ -155,25 +155,27 @@ public class HeroPager extends HorizontalScrollView {
                 scrollAnim = null;
                 if (cancelled) return;
                 if (jumpX != getScrollX()) scrollTo(jumpX, 0);
-                startSwing(jumpX, direction);
+                startSettle(jumpX, direction);
             }
         });
         scrollAnim.start();
     }
 
-    /** 滑到整页后再左右轻摆一下，避免停住时太硬。 */
-    private void startSwing(final int targetX, final int direction) {
+    /**
+     * 到位后顺着滑动方向轻轻越过一点，再荡回来停住。
+     * 每段都从静止开始、到静止结束，避免突然起步。
+     */
+    private void startSettle(final int targetX, final int direction) {
         cancelSwing();
-        final int amplitude = Math.max(1, Math.round(18 * getResources().getDisplayMetrics().density));
+        scrollTo(targetX, 0);
+        final float density = getResources().getDisplayMetrics().density;
+        final float overshoot = direction * 12f * density;
+        final float rebound = -direction * 5f * density;
         swingAnim = ValueAnimator.ofFloat(0f, 1f);
-        swingAnim.setDuration(420);
-        swingAnim.setInterpolator(new LinearInterpolator());
+        swingAnim.setDuration(520);
         swingAnim.addUpdateListener(animation -> {
             float t = (Float) animation.getAnimatedValue();
-            float decay = (1f - t) * (1f - t);
-            float wave = (float) Math.sin(t * Math.PI * 3f);
-            int offset = Math.round(direction * amplitude * wave * decay);
-            scrollTo(clampScroll(targetX + offset), 0);
+            setVisualOffset(settleOffset(t, overshoot, rebound));
         });
         swingAnim.addListener(new AnimatorListenerAdapter() {
             private boolean cancelled;
@@ -186,15 +188,35 @@ public class HeroPager extends HorizontalScrollView {
             @Override
             public void onAnimationEnd(Animator animation) {
                 swingAnim = null;
-                if (!cancelled) scrollTo(targetX, 0);
+                if (!cancelled) setVisualOffset(0f);
             }
         });
         swingAnim.start();
     }
 
-    private int clampScroll(int x) {
-        int max = Math.max(0, strip.getWidth() - getWidth());
-        return Math.max(0, Math.min(max, x));
+    private static float settleOffset(float t, float overshoot, float rebound) {
+        if (t <= 0.34f) {
+            return overshoot * easeInOut(t / 0.34f);
+        }
+        if (t <= 0.70f) {
+            return overshoot + (rebound - overshoot) * easeInOut((t - 0.34f) / 0.36f);
+        }
+        return rebound * (1f - easeOut((t - 0.70f) / 0.30f));
+    }
+
+    private static float easeInOut(float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        return t * t * (3f - 2f * t);
+    }
+
+    private static float easeOut(float t) {
+        t = Math.max(0f, Math.min(1f, t));
+        float remain = 1f - t;
+        return 1f - remain * remain;
+    }
+
+    private void setVisualOffset(float offset) {
+        strip.setTranslationX(-offset);
     }
 
     private void cancelMotion() {
@@ -203,6 +225,7 @@ public class HeroPager extends HorizontalScrollView {
             scrollAnim = null;
         }
         cancelSwing();
+        setVisualOffset(0f);
     }
 
     private void cancelSwing() {
@@ -210,6 +233,7 @@ public class HeroPager extends HorizontalScrollView {
             swingAnim.cancel();
             swingAnim = null;
         }
+        setVisualOffset(0f);
     }
 
     @Override

@@ -13,6 +13,7 @@ import android.view.View;
 public class HeroProgressDot extends View {
     private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint hollowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF bounds = new RectF();
     private final RectF inner = new RectF();
     private final Path clip = new Path();
@@ -36,6 +37,10 @@ public class HeroProgressDot extends View {
         strokePaint.setStyle(Paint.Style.STROKE);
         fillPaint.setStyle(Paint.Style.FILL);
         fillPaint.setColor(0xFFFFFFFF);
+        hollowPaint.setStyle(Paint.Style.FILL);
+        hollowPaint.setColor(0xCC0B0F14);
+        setLayerType(LAYER_TYPE_SOFTWARE, null);
+        if (Build.VERSION.SDK_INT >= 29) setForceDarkAllowed(false);
         setActive(false);
     }
 
@@ -81,19 +86,21 @@ public class HeroProgressDot extends View {
         float inset = stroke / 2f;
         bounds.set(inset, inset, getWidth() - inset, getHeight() - inset);
         float radius = bounds.height() / 2f;
-        canvas.drawRoundRect(bounds, radius, radius, strokePaint);
-        if (!active || progress <= 0f) return;
-
         float innerInset = stroke;
         inner.set(innerInset, innerInset, getWidth() - innerInset, getHeight() - innerInset);
-        if (inner.width() <= 0f || inner.height() <= 0f) return;
-        float innerRadius = inner.height() / 2f;
-        clip.reset();
-        addRoundRect(clip, inner, innerRadius);
-        canvas.save();
-        canvas.clipPath(clip);
-        canvas.drawRect(inner.left, inner.top, inner.left + inner.width() * progress, inner.bottom, fillPaint);
-        canvas.restore();
+        if (inner.width() > 0f && inner.height() > 0f) {
+            float innerRadius = inner.height() / 2f;
+            clip.reset();
+            addRoundRect(clip, inner, innerRadius);
+            canvas.save();
+            canvas.clipPath(clip);
+            canvas.drawRoundRect(inner, innerRadius, innerRadius, hollowPaint);
+            if (active && progress > 0f) {
+                canvas.drawRect(inner.left, inner.top, inner.left + inner.width() * progress, inner.bottom, fillPaint);
+            }
+            canvas.restore();
+        }
+        canvas.drawRoundRect(bounds, radius, radius, strokePaint);
     }
 
     private static void addRoundRect(Path path, RectF rect, float radius) {
