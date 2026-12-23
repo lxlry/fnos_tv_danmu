@@ -62,9 +62,7 @@ public class PlayerActivity extends AppCompatActivity {
     private static final int START_MAX_RETRY = 3;
     private static final int PLAYER_MAX_RETRY = 5;
     private final Runnable retryPlayInfoR = () -> loadPlayInfo(true);
-    private final Runnable retryStreamR = () -> {
-        if (cloudStreamManager != null) cloudStreamManager.fetchDirectLink(itemGuid, mediaGuid);
-    };
+    private final Runnable retryStreamR = this::retryFetchDirectLink;
     private final Runnable retryOnlineR = this::resolveOnlineAndPlay;
     private int skipUploadGen;
     private String skipUploadGuid;
@@ -1121,6 +1119,10 @@ public class PlayerActivity extends AppCompatActivity {
             return;
         }
         failPlaybackStart("播放信息加载失败，请返回重试");
+    }
+
+    private void retryFetchDirectLink() {
+        if (cloudStreamManager != null) cloudStreamManager.fetchDirectLink(itemGuid, mediaGuid);
     }
 
     private void retryStreamOrPlay() {
