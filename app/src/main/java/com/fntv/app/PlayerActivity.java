@@ -52,6 +52,20 @@ public class PlayerActivity extends AppCompatActivity {
     private Button btnCloudMode, btnBrightness, btnSkip, btnSleep;
     private boolean introSkipped = false, outroSkipped = false, outroListRequested = false;
     private int playInfoGen;
+    private int playInfoRetry;
+    private int streamRetry;
+    private int onlineRetry;
+    private int playerRetry;
+    private boolean playInfoAuthRetried;
+    private boolean startLoading;
+    private boolean hwDecoderFallbackTried;
+    private static final int START_MAX_RETRY = 3;
+    private static final int PLAYER_MAX_RETRY = 5;
+    private final Runnable retryPlayInfoR = () -> loadPlayInfo(true);
+    private final Runnable retryStreamR = () -> {
+        if (cloudStreamManager != null) cloudStreamManager.fetchDirectLink(itemGuid, mediaGuid);
+    };
+    private final Runnable retryOnlineR = this::resolveOnlineAndPlay;
     private int skipUploadGen;
     private String skipUploadGuid;
     private boolean skipInfoSeen;
@@ -417,7 +431,7 @@ public class PlayerActivity extends AppCompatActivity {
                 stopForEpisodeSwitch();
                 updateTitle();
                 showCtrl(true);
-                loadPlayInfo();
+                beginPlaybackLoad();
             }
         }, btnEpisodeList, btnNextEp);
 
@@ -576,7 +590,7 @@ public class PlayerActivity extends AppCompatActivity {
                     probeWithMediaExtractor();
                 }
             }
-            @Override public void onStreamDataFailed() { startPlayback(); }
+            @Override public void onStreamDataFailed() { retryStreamOrPlay(); }
             @Override public void startPlayback() { PlayerActivity.this.startPlayback(); }
             @Override public void onTrackChanged() {
                 final Format oldFmt = player != null ? player.getAudioFormat() : null;
@@ -599,7 +613,7 @@ public class PlayerActivity extends AppCompatActivity {
                 seeked = false;
                 seekTs = 0;
                 cloudStreamManager.resetForQualitySwitch();
-                loadPlayInfo();
+                beginPlaybackLoad();
             }
             @Override public void onAudioPlayLink(String playLink, String res, int bps,
                                                     String newAudioGuid, long positionMs) {
@@ -732,7 +746,7 @@ public class PlayerActivity extends AppCompatActivity {
         });
 
         showCtrl(true);
-        loadPlayInfo();
+        beginPlaybackLoad();
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
 
         // 控制栏隐藏时的进度时间浮层
@@ -925,8 +939,10 @@ public class PlayerActivity extends AppCompatActivity {
                 handler.post(() -> applyAspectRatio());
             }
             @Override public void onPlaybackStateChanged(int s) {
-                tvBuffering.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
+                refreshBufferingUi(s);
                 if (s == Player.STATE_READY) {
+                    startLoading = false;
+                    playerRetry = 0;
                     finishEpisodeSwitch();
                     progressHeld = false;
                     if (danmuManager != null) danmuManager.setHoldStatus(false);
@@ -962,57 +978,8 @@ public class PlayerActivity extends AppCompatActivity {
                     if (danmuManager != null) danmuManager.onPlayerPause();
                 }
             }
-            int retryCount = 0;
-            private boolean swDecoderTried = false;
             @Override public void onPlayerError(PlaybackException e) {
-                // 打印完整错误链
-                StringBuilder sb2 = new StringBuilder("播放错误: " + e.getMessage());
-                Throwable tc = e;
-                while (tc != null) {
-                    sb2.append("\n  ").append(tc.getClass().getSimpleName()).append(": ").append(tc.getMessage());
-                    tc = tc.getCause();
-                }
-                Log.e(TAG, sb2.toString());
-                // 视频/音频解码器崩溃 → 自动切软解重试
-                if (!swDecoderTried && e.getMessage() != null
-                        && (e.getMessage().contains("MediaCodecVideoRenderer")
-                            || e.getMessage().contains("MediaCodecAudioRenderer"))) {
-                    swDecoderTried = true;
-                    Log.d(TAG, "硬解失败，仅本次播放切到软解");
-                    isHwDecode = false;
-                    handler.post(() -> recreatePlayerWithSwDecoder());
-                    return;
-                }
-                // 按响应码切换
-                int code = OkHttpExoDataSource.lastResponseCode;
-                if (code == 200 && !useHls && cloudStreamManager.hasDirectUrl()) {
-                    useHls = true;
-                    Log.d(TAG, "响应200，切换到HLS");
-                    switchMediaSource(true);
-                    return;
-                } else if (code == 206 && useHls && cloudStreamManager.hasDirectUrl()) {
-                    useHls = false;
-                    Log.d(TAG, "响应206，切换到渐进式");
-                    switchMediaSource(false);
-                    return;
-                } else if (cloudStreamManager.hasDirectUrl() && useHls) {
-                    // 非200/206时按渐进式重试
-                    useHls = false;
-                    Log.d(TAG, "非200/206响应码(" + code + ")，切换到渐进式");
-                    switchMediaSource(false);
-                    return;
-                }
-                if (retryCount < 5 && player != null) {
-                    retryCount++;
-                    handler.postDelayed(() -> {
-                        if (player != null) {
-                            player.prepare();
-                            player.setPlayWhenReady(true);
-                        }
-                    }, 2000 * retryCount);
-                } else if (switchingEpisode) {
-                    abortEpisodeSwitch();
-                }
+                handlePlayerError(e, false);
             }
             @Override public void onTracksChanged(com.google.android.exoplayer2.Tracks tracks) {
                 if (cloudStreamManager != null) cloudStreamManager.applyDefaultChineseSubtitle();
@@ -1036,16 +1003,49 @@ public class PlayerActivity extends AppCompatActivity {
 
     }
 
-    private void loadPlayInfo() {
+    private void beginPlaybackLoad() {
+        playInfoRetry = 0;
+        streamRetry = 0;
+        onlineRetry = 0;
+        playerRetry = 0;
+        playInfoAuthRetried = false;
+        hwDecoderFallbackTried = false;
+        handler.removeCallbacks(retryPlayInfoR);
+        handler.removeCallbacks(retryStreamR);
+        handler.removeCallbacks(retryOnlineR);
+        loadPlayInfo(false);
+    }
+
+    private void loadPlayInfo(boolean retry) {
         final int gen = ++playInfoGen;
         hdrNotified = false;
+        startLoading = true;
+        refreshBufferingUi(player != null ? player.getPlaybackState() : Player.STATE_IDLE);
+        handler.removeCallbacks(retryPlayInfoR);
         if (cloudStreamManager != null) cloudStreamManager.resetSubtitleChoice();
+        if (apiManager == null || apiManager.getApi() == null) {
+            onPlayInfoFailed("播放接口未就绪");
+            return;
+        }
         Map<String, String> b = new HashMap<>(); b.put("item_guid", itemGuid);
-        Log.d(TAG, "play/info 请求: " + new com.google.gson.Gson().toJson(b));
+        Log.d(TAG, "play/info 请求: " + new com.google.gson.Gson().toJson(b) + (retry ? " retry=" + playInfoRetry : ""));
         apiManager.getApi().getPlayInfo(b).enqueue(new retrofit2.Callback<ApiResponse<PlayInfoResponse>>() {
             @Override public void onResponse(retrofit2.Call<ApiResponse<PlayInfoResponse>> call,
                                              retrofit2.Response<ApiResponse<PlayInfoResponse>> r) {
                 if (gen != playInfoGen) return;
+                Integer apiCode = r.body() != null ? r.body().code : null;
+                if (SessionGuard.isAuthFailure(r.code(), apiCode)) {
+                    if (!playInfoAuthRetried) {
+                        playInfoAuthRetried = true;
+                        Log.w(TAG, "play/info 登录态失效，重试一次");
+                        apiManager.evictIdleConnections();
+                        handler.postDelayed(retryPlayInfoR, 800);
+                        return;
+                    }
+                    failPlaybackStart("登录已失效，请重新登录");
+                    SessionGuard.expire();
+                    return;
+                }
                 if (r.isSuccessful() && r.body() != null && r.body().code == 0 && r.body().data != null) {
                     PlayInfoResponse info = r.body().data;
                     mediaGuid = info.mediaGuid; videoGuid = info.videoGuid; audioGuid = info.audioGuid;
@@ -1097,15 +1097,117 @@ public class PlayerActivity extends AppCompatActivity {
 
                     // 获取直链信息，获取完后开始播放
                     cloudStreamManager.fetchDirectLink(itemGuid, mediaGuid);
-                } else if (switchingEpisode) {
-                    abortEpisodeSwitch();
+                } else {
+                    onPlayInfoFailed("play/info 返回失败 http=" + r.code()
+                            + " code=" + (r.body() != null ? r.body().code : "null"));
                 }
             }
             @Override public void onFailure(retrofit2.Call<ApiResponse<PlayInfoResponse>> call, Throwable t) {
                 if (gen != playInfoGen) return;
-                abortEpisodeSwitch();
+                onPlayInfoFailed(t != null ? t.getMessage() : "network");
             }
         });
+    }
+
+    private void onPlayInfoFailed(String reason) {
+        Log.w(TAG, "play/info 失败: " + reason);
+        if (playInfoRetry < START_MAX_RETRY) {
+            playInfoRetry++;
+            if (apiManager != null) apiManager.evictIdleConnections();
+            startLoading = true;
+            refreshBufferingUi(Player.STATE_IDLE);
+            handler.removeCallbacks(retryPlayInfoR);
+            handler.postDelayed(retryPlayInfoR, 800L * playInfoRetry);
+            return;
+        }
+        failPlaybackStart("播放信息加载失败，请返回重试");
+    }
+
+    private void retryStreamOrPlay() {
+        if (mediaGuid != null && streamRetry < START_MAX_RETRY) {
+            streamRetry++;
+            Log.w(TAG, "stream 失败，重试 " + streamRetry);
+            if (apiManager != null) apiManager.evictIdleConnections();
+            startLoading = true;
+            refreshBufferingUi(Player.STATE_IDLE);
+            handler.removeCallbacks(retryStreamR);
+            handler.postDelayed(retryStreamR, 800L * streamRetry);
+            return;
+        }
+        streamRetry = 0;
+        startPlayback();
+    }
+
+    private void failPlaybackStart(String message) {
+        startLoading = false;
+        refreshBufferingUi(player != null ? player.getPlaybackState() : Player.STATE_IDLE);
+        if (switchingEpisode) {
+            abortEpisodeSwitch();
+            return;
+        }
+        showCtrl(true);
+        AppToast.show(this, message, true);
+    }
+
+    private void refreshBufferingUi(int state) {
+        if (tvBuffering == null) return;
+        boolean show = startLoading || state == Player.STATE_BUFFERING;
+        tvBuffering.setVisibility(show ? View.VISIBLE : View.GONE);
+    }
+
+    private void handlePlayerError(PlaybackException e, boolean software) {
+        StringBuilder sb2 = new StringBuilder(software ? "播放错误(软解): " : "播放错误: ");
+        sb2.append(e != null ? e.getMessage() : "");
+        Throwable tc = e;
+        while (tc != null) {
+            sb2.append("\n  ").append(tc.getClass().getSimpleName()).append(": ").append(tc.getMessage());
+            tc = tc.getCause();
+        }
+        Log.e(TAG, sb2.toString());
+        if (!software) {
+            if (!hwDecoderFallbackTried && e != null && e.getMessage() != null
+                    && (e.getMessage().contains("MediaCodecVideoRenderer")
+                        || e.getMessage().contains("MediaCodecAudioRenderer"))) {
+                hwDecoderFallbackTried = true;
+                Log.d(TAG, "硬解失败，仅本次播放切到软解");
+                isHwDecode = false;
+                handler.post(this::recreatePlayerWithSwDecoder);
+                return;
+            }
+            int code = OkHttpExoDataSource.lastResponseCode;
+            if (code == 200 && !useHls && cloudStreamManager != null && cloudStreamManager.hasDirectUrl()) {
+                useHls = true;
+                Log.d(TAG, "响应200，切换到HLS");
+                switchMediaSource(true);
+                return;
+            } else if (code == 206 && useHls && cloudStreamManager != null && cloudStreamManager.hasDirectUrl()) {
+                useHls = false;
+                Log.d(TAG, "响应206，切换到渐进式");
+                switchMediaSource(false);
+                return;
+            } else if (cloudStreamManager != null && cloudStreamManager.hasDirectUrl() && useHls) {
+                useHls = false;
+                Log.d(TAG, "非200/206响应码(" + code + ")，切换到渐进式");
+                switchMediaSource(false);
+                return;
+            }
+        }
+        if (playerRetry < PLAYER_MAX_RETRY && player != null) {
+            playerRetry++;
+            Log.w(TAG, "播放失败，重试 " + playerRetry);
+            if (apiManager != null) apiManager.evictIdleConnections();
+            startLoading = true;
+            refreshBufferingUi(Player.STATE_IDLE);
+            final int gen = playInfoGen;
+            handler.postDelayed(() -> {
+                if (player != null && gen == playInfoGen) {
+                    player.prepare();
+                    player.setPlayWhenReady(true);
+                }
+            }, 2000L * playerRetry);
+            return;
+        }
+        failPlaybackStart(software ? "软解播放失败，请返回重试" : "播放失败，请返回重试");
     }
 
     /** 视频源。没有内嵌字幕时附上中文外部字幕。 */
@@ -1270,8 +1372,9 @@ public class PlayerActivity extends AppCompatActivity {
 
     /** 开始播放（加载到 ExoPlayer） */
     private void startPlayback() {
+        streamRetry = 0;
         if (mediaGuid == null) {
-            if (switchingEpisode) abortEpisodeSwitch();
+            failPlaybackStart("播放信息加载失败，请返回重试");
             return;
         }
         if (cloudStreamManager != null && cloudStreamManager.isOnlineFile()) {
@@ -1316,11 +1419,21 @@ public class PlayerActivity extends AppCompatActivity {
             if (playUrl == null || playUrl.isEmpty()) {
                 runOnUiThread(() -> {
                     if (isFinishing()) return;
-                    AppToast.show(this, "在线片取链失败");
-                    releaseEpisodeSwitch();
+                    if (onlineRetry < START_MAX_RETRY) {
+                        onlineRetry++;
+                        Log.w(TAG, "在线取链失败，重试 " + onlineRetry);
+                        if (apiManager != null) apiManager.evictIdleConnections();
+                        startLoading = true;
+                        refreshBufferingUi(Player.STATE_IDLE);
+                        handler.removeCallbacks(retryOnlineR);
+                        handler.postDelayed(retryOnlineR, 800L * onlineRetry);
+                        return;
+                    }
+                    failPlaybackStart("在线片取链失败，请返回重试");
                 });
                 return;
             }
+            onlineRetry = 0;
             if (playUrl.contains(".m3u8")) hls = true;
             final String url = playUrl;
             final boolean useHlsFinal = hls;
@@ -1426,8 +1539,10 @@ public class PlayerActivity extends AppCompatActivity {
         // 重新挂载事件监听（错误处理等）
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int s) {
-                tvBuffering.setVisibility(s == Player.STATE_BUFFERING ? View.VISIBLE : View.GONE);
+                refreshBufferingUi(s);
                 if (s == Player.STATE_READY) {
+                    startLoading = false;
+                    playerRetry = 0;
                     finishEpisodeSwitch();
                     progressHeld = false;
                     if (danmuManager != null) danmuManager.setHoldStatus(false);
@@ -1448,19 +1563,11 @@ public class PlayerActivity extends AppCompatActivity {
                     saveProgress(false);
                 }
             }
-            int retryCount = 0;
-            private boolean swDecoderTried = false;
             @Override public void onCues(java.util.List<com.google.android.exoplayer2.text.Cue> cues) {
                 if (subtitleMerge != null) subtitleMerge.onNewCues(cues);
             }
             @Override public void onPlayerError(PlaybackException e) {
-                StringBuilder sb2 = new StringBuilder("播放错误(软解): " + e.getMessage());
-                Throwable tc = e;
-                while (tc != null) {
-                    sb2.append("\n  ").append(tc.getClass().getSimpleName()).append(": ").append(tc.getMessage());
-                    tc = tc.getCause();
-                }
-                Log.e(TAG, sb2.toString());
+                handlePlayerError(e, true);
             }
         });
         // 重放（直播和普通视频都用 savedPlaybackUrl）
@@ -1941,7 +2048,7 @@ public class PlayerActivity extends AppCompatActivity {
     private void abortEpisodeSwitch() {
         if (!switchingEpisode) return;
         releaseEpisodeSwitch();
-        AppToast.show(this, "剧集加载失败");
+        AppToast.show(this, "剧集加载失败，请重试");
     }
 
     private void releaseEpisodeSwitch() {

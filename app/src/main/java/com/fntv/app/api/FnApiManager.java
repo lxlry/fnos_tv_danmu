@@ -40,28 +40,12 @@ public class FnApiManager {
                     .addInterceptor(authInterceptor)
                     .sslSocketFactory(sslContext.getSocketFactory(), trustAll)
                     .hostnameVerifier(TRUST_ALL_HOSTS);
-            if (streaming) {
-                // 视频流：不设超时，独立连接池
-                builder.connectTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-                        .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-                        .writeTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-                        .retryOnConnectionFailure(true)
-                        .connectionPool(new okhttp3.ConnectionPool(4, 30, java.util.concurrent.TimeUnit.SECONDS));
-            } else {
-                // API/图片：标准超时
-                builder.connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                        .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                        .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-                        .connectionPool(new okhttp3.ConnectionPool(2, 10, java.util.concurrent.TimeUnit.SECONDS));
-            }
+            applyTimeouts(builder, streaming);
             return builder.build();
         } catch (Exception e) {
             OkHttpClient.Builder builder = new OkHttpClient.Builder().addInterceptor(authInterceptor)
                     .hostnameVerifier(TRUST_ALL_HOSTS);
-            if (streaming) {
-                builder.connectTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS)
-                        .readTimeout(0, java.util.concurrent.TimeUnit.MILLISECONDS);
-            }
+            applyTimeouts(builder, streaming);
             try {
                 X509TrustManager fallbackTrust = new X509TrustManager() {
                     @Override public void checkClientTrusted(X509Certificate[] chain, String authType) {}
@@ -74,6 +58,38 @@ public class FnApiManager {
             } catch (Exception ignored) {}
             return builder.build();
         }
+    }
+
+    /**
+     * 视频流按两次读之间的间隔计时。正常播放会持续收到数据，超时只打断已经停住的连接。
+     * 待机后半开连接如果继续用 0 超时，播放会一直挂起。
+     */
+    private static void applyTimeouts(OkHttpClient.Builder builder, boolean streaming) {
+        if (streaming) {
+            builder.connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                    .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(true)
+                    .connectionPool(new okhttp3.ConnectionPool(4, 30, java.util.concurrent.TimeUnit.SECONDS));
+        } else {
+            builder.connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+                    .writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                    .connectionPool(new okhttp3.ConnectionPool(2, 10, java.util.concurrent.TimeUnit.SECONDS));
+        }
+    }
+
+    /** 丢掉空闲连接。正在读写的连接不受影响，下次请求会重新握手。 */
+    public void evictIdleConnections() {
+        evictPool(okHttpClient);
+        evictPool(streamClient);
+    }
+
+    private static void evictPool(OkHttpClient client) {
+        if (client == null) return;
+        try {
+            client.connectionPool().evictAll();
+        } catch (Exception ignored) {}
     }
 
     public void updateBaseUrl(String baseUrl) {
@@ -109,6 +125,6 @@ public class FnApiManager {
     /** 获取 OkHttpClient（API/图片） */
     public OkHttpClient getClient() { return okHttpClient; }
 
-    /** 获取视频流专用 OkHttpClient（无超时，独立连接池） */
+    /** 获取视频流专用 OkHttpClient（独立连接池） */
     public OkHttpClient getStreamClient() { return streamClient; }
 }
