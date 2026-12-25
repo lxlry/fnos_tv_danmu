@@ -937,9 +937,9 @@ public class PlayerActivity extends AppCompatActivity {
                 handler.post(() -> applyAspectRatio());
             }
             @Override public void onPlaybackStateChanged(int s) {
+                if (s == Player.STATE_READY) startLoading = false;
                 refreshBufferingUi(s);
                 if (s == Player.STATE_READY) {
-                    startLoading = false;
                     playerRetry = 0;
                     finishEpisodeSwitch();
                     progressHeld = false;
@@ -1541,9 +1541,9 @@ public class PlayerActivity extends AppCompatActivity {
         // 重新挂载事件监听（错误处理等）
         player.addListener(new Player.Listener() {
             @Override public void onPlaybackStateChanged(int s) {
+                if (s == Player.STATE_READY) startLoading = false;
                 refreshBufferingUi(s);
                 if (s == Player.STATE_READY) {
-                    startLoading = false;
                     playerRetry = 0;
                     finishEpisodeSwitch();
                     progressHeld = false;
