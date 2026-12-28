@@ -51,12 +51,26 @@ jobs:
           ./gradlew assembleRelease --no-daemon --stacktrace
 
       - name: Upload APK
+        id: upload_apk
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: FNTV-release
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
+
+      - name: Retry upload APK
+        if: steps.upload_apk.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: FNTV-release
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
 
       - name: Prepare release APK
         id: apk
