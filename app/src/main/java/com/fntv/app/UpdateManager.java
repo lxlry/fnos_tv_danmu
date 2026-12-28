@@ -44,7 +44,7 @@ public class UpdateManager {
     private boolean hasPending;
     private String pendingTitle;
     private String pendingChangelog;
-    private String pendingApkUrl;
+    private String[] pendingApkUrls;
     private boolean pendingForce;
     private boolean pendingTest;
     private int pendingVersion;
@@ -55,6 +55,14 @@ public class UpdateManager {
             "https://jsd.onmicrosoft.cn/gh/lxlry/fnos_tv_danmu@master/update.json",
             "https://cdn.jsdelivr.net/gh/lxlry/fnos_tv_danmu@master/update.json",
             "https://fastly.jsdelivr.net/gh/lxlry/fnos_tv_danmu@master/update.json"
+    };
+
+    /** GitHub 安装包代理前缀。某个代理挂了时，下载会按这个顺序换下一个。 */
+    private static final String[] APK_PROXY_PREFIXES = {
+            "https://ghfast.top/",
+            "https://ghproxy.net/",
+            "https://gh-proxy.com/",
+            "https://gh.ddlc.top/"
     };
 
     private static final String TAG = "Update";
@@ -91,7 +99,7 @@ public class UpdateManager {
         hasPending = false;
         busy = true;
         quiet = true;
-        showUpdateDialog(pendingTitle, pendingChangelog, pendingForce, pendingApkUrl, pendingVersion, pendingTest);
+        showUpdateDialog(pendingTitle, pendingChangelog, pendingForce, pendingApkUrls, pendingVersion, pendingTest);
     }
 
     private void resetBtn() {
@@ -181,7 +189,7 @@ public class UpdateManager {
 
                 int remoteVersion = json.optInt("versionCode", 0);
                 final String versionName = json.optString("versionName", "");
-                final String apkUrl = json.optString("apkUrl", "");
+                final String[] apkUrls = collectApkUrls(json, versionName);
                 final String changelog = json.optString("changelog", "暂无更新说明");
                 final boolean forceUpdate = json.optBoolean("forceUpdate", false);
 
@@ -196,7 +204,7 @@ public class UpdateManager {
                     return;
                 }
 
-                if (!releaseApkReady(apkUrl, versionName)) {
+                if (apkUrls.length == 0 || !releaseApkReady(apkUrls[0], versionName)) {
                     Log.d(TAG, "安装包尚未发布，暂不提示更新");
                     activity.runOnUiThread(() -> {
                         if (!quiet) AppToast.show(activity, "新版本还在打包，请稍后再试");
@@ -208,7 +216,7 @@ public class UpdateManager {
                 final int fRemoteVersion = remoteVersion;
                 final String label = isTestInstall ? "测试安装（版本号不高于当前）" : "发现新版本 v" + versionName;
                 activity.runOnUiThread(() ->
-                        offerUpdate(label, changelog, forceUpdate, apkUrl, fRemoteVersion, isTestInstall));
+                        offerUpdate(label, changelog, forceUpdate, apkUrls, fRemoteVersion, isTestInstall));
 
             } catch (Exception e) {
                 Log.e(TAG, "检查更新异常", e);
@@ -239,7 +247,9 @@ public class UpdateManager {
         String api = "https://api.github.com/repos/" + repo + "/releases/tags/" + encodePath(tag);
         String[] urls = {
                 api,
-                "https://ghfast.top/" + api
+                "https://gh-proxy.com/" + api,
+                "https://ghfast.top/" + api,
+                "https://ghproxy.net/" + api
         };
         for (String url : urls) {
             Boolean ready = releaseHasAsset(url, fileName);
@@ -309,7 +319,7 @@ public class UpdateManager {
         return android.os.Build.VERSION.SDK_INT < 17 || !activity.isDestroyed();
     }
 
-    private void offerUpdate(String title, String changelog, boolean forceUpdate, String apkUrl,
+    private void offerUpdate(String title, String changelog, boolean forceUpdate, String[] apkUrls,
                              int remoteVersion, boolean isTestInstall) {
         if (!canPrompt()) {
             resetBtn();
@@ -320,19 +330,19 @@ public class UpdateManager {
             pendingTitle = title;
             pendingChangelog = changelog;
             pendingForce = forceUpdate;
-            pendingApkUrl = apkUrl;
+            pendingApkUrls = apkUrls;
             pendingVersion = remoteVersion;
             pendingTest = isTestInstall;
             busy = false;
             return;
         }
-        showUpdateDialog(title, changelog, forceUpdate, apkUrl, remoteVersion, isTestInstall);
+        showUpdateDialog(title, changelog, forceUpdate, apkUrls, remoteVersion, isTestInstall);
     }
 
     // ========== 更新弹窗 ==========
 
     private void showUpdateDialog(final String title, final String changelog,
-                                   final boolean forceUpdate, final String apkUrl,
+                                   final boolean forceUpdate, final String[] apkUrls,
                                    final int remoteVersion, final boolean isTestInstall) {
         if (updateDialog != null && updateDialog.isShowing()) return;
         final Dialog dialog = new Dialog(activity, android.R.style.Theme_DeviceDefault_Dialog_NoActionBar);
@@ -446,7 +456,7 @@ public class UpdateManager {
             bar.setProgress(0);
             progressLabel.setText("下载中 0%");
             progressBox.setVisibility(View.VISIBLE);
-            downloadAndInstall(apkUrl, remoteVersion, isTestInstall, quiet, new DownloadUi() {
+            downloadAndInstall(apkUrls, remoteVersion, isTestInstall, quiet, new DownloadUi() {
                 @Override public void onProgress(int percent) {
                     if (!dialog.isShowing()) return;
                     if (percent < 0) {
@@ -516,7 +526,7 @@ public class UpdateManager {
         });
     }
 
-    private void downloadAndInstall(final String apkUrl, final int remoteVersion, final boolean isTestInstall,
+    private void downloadAndInstall(final String[] apkUrls, final int remoteVersion, final boolean isTestInstall,
                                      final boolean quietDownload, final DownloadUi ui) {
         busy = true;
         quiet = quietDownload;
@@ -524,91 +534,160 @@ public class UpdateManager {
             btnCheckUpdate.setText(isTestInstall ? "测试中..." : "下载中...");
         }
         new Thread(() -> {
-            try {
-                HttpURLConnection c = (HttpURLConnection) new URL(apkUrl).openConnection();
-                c.setConnectTimeout(15000);
-                c.setReadTimeout(30000);
-                c.setInstanceFollowRedirects(true);
-                c.connect();
-                int respCode = c.getResponseCode();
-                if (respCode != 200) {
-                    postFailed(ui);
-                    activity.runOnUiThread(() -> {
-                        AppToast.show(activity, "下载失败，服务器返回 " + respCode, true);
-                        resetBtn();
-                    });
-                    return;
+            String lastError = "没有可用的下载地址";
+            if (apkUrls != null) {
+                for (int i = 0; i < apkUrls.length; i++) {
+                    String apkUrl = apkUrls[i];
+                    if (apkUrl == null || apkUrl.isEmpty()) continue;
+                    if (i > 0) postProgress(ui, 0);
+                    String error = downloadApkFrom(apkUrl, remoteVersion, ui);
+                    if (error == null) {
+                        File apkFile = apkDownloadFile(remoteVersion);
+                        activity.runOnUiThread(() -> {
+                            if (ui != null && canPrompt()) ui.onFinished();
+                            installApk(apkFile, isTestInstall);
+                        });
+                        return;
+                    }
+                    lastError = error;
+                    Log.w(TAG, "下载地址失败，换下一个: " + apkUrl + " (" + error + ")");
                 }
+            }
+            final String failMsg = lastError;
+            postFailed(ui);
+            activity.runOnUiThread(() -> {
+                AppToast.show(activity, "下载失败: " + failMsg, true);
+                resetBtn();
+            });
+        }).start();
+    }
 
-                File dir = new File(activity.getExternalFilesDir(null), "download");
-                if (!dir.exists()) dir.mkdirs();
-                final File apkFile = new File(dir, "FNTV_v" + remoteVersion + ".apk");
+    /** 成功返回 null；失败返回原因，调用方换下一个地址。 */
+    private String downloadApkFrom(String apkUrl, int remoteVersion, DownloadUi ui) {
+        HttpURLConnection c = null;
+        InputStream is = null;
+        FileOutputStream fos = null;
+        try {
+            Log.d(TAG, "下载安装包: " + apkUrl);
+            c = (HttpURLConnection) new URL(apkUrl).openConnection();
+            c.setConnectTimeout(15000);
+            c.setReadTimeout(30000);
+            c.setInstanceFollowRedirects(true);
+            c.setRequestProperty("User-Agent", "FNTV");
+            c.connect();
+            int respCode = c.getResponseCode();
+            if (respCode != 200) return "服务器返回 " + respCode;
 
-                long total = c.getContentLength();
-                if (total <= 0) postProgress(ui, -1);
-                InputStream is = c.getInputStream();
-                FileOutputStream fos = new FileOutputStream(apkFile);
-                byte[] buf = new byte[8192];
-                int n;
-                long read = 0;
-                int lastPercent = -1;
-                while ((n = is.read(buf)) != -1) {
-                    fos.write(buf, 0, n);
-                    read += n;
-                    if (total > 0) {
-                        int percent = (int) Math.min(99, read * 100 / total);
-                        if (percent != lastPercent) {
-                            lastPercent = percent;
-                            postProgress(ui, percent);
-                        }
+            File apkFile = apkDownloadFile(remoteVersion);
+            File dir = apkFile.getParentFile();
+            if (dir != null && !dir.exists()) dir.mkdirs();
+
+            long total = c.getContentLength();
+            if (total <= 0) postProgress(ui, -1);
+            is = c.getInputStream();
+            fos = new FileOutputStream(apkFile);
+            byte[] buf = new byte[8192];
+            int n;
+            long read = 0;
+            int lastPercent = -1;
+            while ((n = is.read(buf)) != -1) {
+                fos.write(buf, 0, n);
+                read += n;
+                if (total > 0) {
+                    int percent = (int) Math.min(99, read * 100 / total);
+                    if (percent != lastPercent) {
+                        lastPercent = percent;
+                        postProgress(ui, percent);
                     }
                 }
-                fos.close();
-                is.close();
-                postProgress(ui, 100);
-
-                Log.d(TAG, "下载完成: " + apkFile.getAbsolutePath() + " (" + apkFile.length() + " bytes)");
-
-                // 检查 APK 文件头
-                java.io.RandomAccessFile raf = new java.io.RandomAccessFile(apkFile, "r");
-                byte[] header = new byte[4];
-                raf.read(header);
-                raf.close();
-                String headerStr = new String(header, "UTF-8");
-                Log.d(TAG, "APK 文件头: " + headerStr + " (" + bytesToHex(header) + ")");
-                if (!"PK".equals(headerStr.substring(0, 2))) {
-                    postFailed(ui);
-                    activity.runOnUiThread(() -> {
-                        AppToast.show(activity, "下载文件不是有效的 APK（文件头异常）", true);
-                        resetBtn();
-                    });
-                    return;
-                }
-
-                // 签名校验
-                if (!verifyApkSignature(apkFile)) {
-                    postFailed(ui);
-                    activity.runOnUiThread(() -> {
-                        AppToast.show(activity, "APK 签名校验失败，可能已被篡改", true);
-                        resetBtn();
-                    });
-                    return;
-                }
-
-                activity.runOnUiThread(() -> {
-                    if (ui != null && canPrompt()) ui.onFinished();
-                    installApk(apkFile, isTestInstall);
-                });
-
-            } catch (Exception e) {
-                Log.e(TAG, "下载失败", e);
-                postFailed(ui);
-                activity.runOnUiThread(() -> {
-                    AppToast.show(activity, "下载失败: " + e.getMessage(), true);
-                    resetBtn();
-                });
             }
-        }).start();
+            fos.close();
+            fos = null;
+            is.close();
+            is = null;
+            postProgress(ui, 100);
+
+            Log.d(TAG, "下载完成: " + apkFile.getAbsolutePath() + " (" + apkFile.length() + " bytes)");
+
+            java.io.RandomAccessFile raf = new java.io.RandomAccessFile(apkFile, "r");
+            byte[] header = new byte[4];
+            int headerRead = raf.read(header);
+            raf.close();
+            if (headerRead < 2) return "下载文件不是有效的 APK（文件头异常）";
+            String headerStr = new String(header, "UTF-8");
+            Log.d(TAG, "APK 文件头: " + headerStr + " (" + bytesToHex(header) + ")");
+            if (!"PK".equals(headerStr.substring(0, 2))) {
+                return "下载文件不是有效的 APK（文件头异常）";
+            }
+            if (!verifyApkSignature(apkFile)) {
+                return "APK 签名校验失败，可能已被篡改";
+            }
+            return null;
+        } catch (Exception e) {
+            Log.e(TAG, "下载失败: " + apkUrl, e);
+            String msg = e.getMessage();
+            return msg == null || msg.isEmpty() ? e.getClass().getSimpleName() : msg;
+        } finally {
+            try { if (fos != null) fos.close(); } catch (Exception ignored) {}
+            try { if (is != null) is.close(); } catch (Exception ignored) {}
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private File apkDownloadFile(int remoteVersion) {
+        File dir = new File(activity.getExternalFilesDir(null), "download");
+        return new File(dir, "FNTV_v" + remoteVersion + ".apk");
+    }
+
+    /** 优先用 update.json 里的地址，再补上内置代理和 GitHub 直链。只收当前版本的安装包。 */
+    private static String[] collectApkUrls(org.json.JSONObject json, String versionName) {
+        java.util.LinkedHashSet<String> urls = new java.util.LinkedHashSet<>();
+        String primary = json.optString("apkUrl", "");
+        String github = githubReleaseUrl(primary);
+        String fileName = apkFileName(github, versionName);
+        org.json.JSONArray arr = json.optJSONArray("apkUrls");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                String candidate = arr.optString(i, "");
+                addApkUrl(urls, candidate, fileName);
+                if (github == null && (fileName.isEmpty() || candidate.contains(fileName))) {
+                    github = githubReleaseUrl(candidate);
+                }
+            }
+        }
+        if (github == null) github = githubReleaseUrl(primary);
+        if (fileName.isEmpty()) fileName = apkFileName(github, versionName);
+        addApkUrl(urls, primary, fileName);
+        if (github != null) {
+            for (String prefix : APK_PROXY_PREFIXES) addApkUrl(urls, prefix + github, fileName);
+            addApkUrl(urls, github, fileName);
+        }
+        return urls.toArray(new String[0]);
+    }
+
+    private static String apkFileName(String githubUrl, String versionName) {
+        if (githubUrl != null) {
+            int slash = githubUrl.lastIndexOf('/');
+            if (slash >= 0 && slash < githubUrl.length() - 1) return githubUrl.substring(slash + 1);
+        }
+        if (versionName == null || versionName.isEmpty()) return "";
+        return "FNTV_release_v" + versionName + ".apk";
+    }
+
+    private static void addApkUrl(java.util.LinkedHashSet<String> urls, String url, String fileName) {
+        if (url == null) return;
+        url = url.trim();
+        if (url.isEmpty()) return;
+        if (fileName != null && !fileName.isEmpty() && !url.contains(fileName)) return;
+        urls.add(url);
+    }
+
+    private static String githubReleaseUrl(String url) {
+        if (url == null || url.isEmpty()) return null;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("(https://github\\.com/[^/]+/[^/]+/releases/download/[^/]+/[^?#]+)")
+                .matcher(url);
+        return m.find() ? m.group(1) : null;
     }
 
     // ========== APK 安装（四级降级） ==========

@@ -2743,7 +2743,7 @@ public class PlayerActivity extends AppCompatActivity {
                 pendingOutroSkip = null;
                 if (episodeManager != null && episodeManager.hasNext()) episodeManager.playNext();
             };
-            handler.postDelayed(pendingOutroSkip, 1000);
+            handler.postDelayed(pendingOutroSkip, 5000);
             return;
         }
         boolean movie = parentGuid == null || parentGuid.isEmpty();

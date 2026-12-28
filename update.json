@@ -1,7 +1,14 @@
 {
-    "versionCode": 9527102,
-    "versionName": "9527.102",
-    "apkUrl": "https://ghfast.top/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.102/FNTV_release_v9527.102.apk",
-    "changelog": "使用体验优化",
+    "versionCode": 9527103,
+    "versionName": "9527.103",
+    "apkUrl": "https://ghproxy.net/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.103/FNTV_release_v9527.103.apk",
+    "apkUrls": [
+        "https://ghproxy.net/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.103/FNTV_release_v9527.103.apk",
+        "https://gh-proxy.com/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.103/FNTV_release_v9527.103.apk",
+        "https://gh.ddlc.top/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.103/FNTV_release_v9527.103.apk",
+        "https://ghfast.top/https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.103/FNTV_release_v9527.103.apk",
+        "https://github.com/lxlry/fnos_tv_danmu/releases/download/9527.103/FNTV_release_v9527.103.apk"
+    ],
+    "changelog": "片尾提示后等待5秒再跳过；更新下载支持多个代理地址",
     "forceUpdate": false
 }
