@@ -50,7 +50,7 @@ public class PlayerActivity extends AppCompatActivity {
     private ImageView btnLock;
     private TextView tvTitle, tvDanmuStatus, tvDanmuMatch, tvSpeedHint, infoTextAudio, infoTextExtra;
     private Button btnCloudMode, btnBrightness, btnSkip, btnSleep;
-    private boolean introSkipped = false, outroSkipped = false, outroListRequested = false;
+    private boolean introSkipped = false, outroSkipped = false, outroPrompted = false, outroListRequested = false;
     private int playInfoGen;
     private int playInfoRetry;
     private int streamRetry;
@@ -406,6 +406,7 @@ public class PlayerActivity extends AppCompatActivity {
                 switchingEpisode = true;
                 introSkipped = false;
                 outroSkipped = false;
+                outroPrompted = false;
                 outroListRequested = false;
                 if (skipUploadWaiting) {
                     skipInfoSeen = true;
@@ -847,6 +848,7 @@ public class PlayerActivity extends AppCompatActivity {
         seeked = true;
         introSkipped = true;
         outroSkipped = false;
+        outroPrompted = false;
         outroListRequested = false;
         cancelPendingOutroSkip();
         if (player != null) {
@@ -2520,6 +2522,7 @@ public class PlayerActivity extends AppCompatActivity {
             introSkipped = false;
         } else {
             outroSkipped = false;
+            outroPrompted = false;
             cancelPendingOutroSkip();
         }
         refreshSkipMarks();
@@ -2711,8 +2714,8 @@ public class PlayerActivity extends AppCompatActivity {
     }
 
     /**
-     * 进入片尾区间才跳。剧集列表还在加载时不记账，否则第一次到片尾会把机会用掉，
-     * 要重新保存一次才会再跳。
+     * 片尾前 5 秒提示，到达片尾标记再切下一集。剧集列表还在加载时不记账，
+     * 否则第一次到片尾会把机会用掉，要重新保存一次才会再跳。
      */
     private void maybeSkipOutro(long cur, long dur) {
         if (player == null || dur <= 0) return;
@@ -2720,12 +2723,14 @@ public class PlayerActivity extends AppCompatActivity {
         if (outroSec <= 0) return;
         long skipAt = dur - outroSec * 1000L;
         if (skipAt <= 0) return;
-        if (cur + 1500 < skipAt) {
+        long promptAt = Math.max(0, skipAt - 5000L);
+        if (cur + 1500 < promptAt) {
             cancelPendingOutroSkip();
             outroSkipped = false;
+            outroPrompted = false;
             return;
         }
-        if (outroSkipped || cur < skipAt) return;
+        if (outroSkipped || cur < promptAt) return;
         if (episodeManager != null && episodeManager.isLoading()) return;
         if (episodeManager != null && !episodeManager.isLoaded() && !episodeManager.isLoading()
                 && parentGuid != null && !parentGuid.isEmpty()) {
@@ -2736,16 +2741,17 @@ public class PlayerActivity extends AppCompatActivity {
             return;
         }
         if (episodeManager != null && episodeManager.hasNext()) {
+            if (!outroPrompted) {
+                outroPrompted = true;
+                if (danmuManager != null) danmuManager.showDanmuStatus("检测到片尾，即将跳过");
+            }
+            if (cur < skipAt) return;
             outroSkipped = true;
-            if (danmuManager != null) danmuManager.showDanmuStatus("检测到片尾，即将跳过");
             cancelPendingOutroSkip();
-            pendingOutroSkip = () -> {
-                pendingOutroSkip = null;
-                if (episodeManager != null && episodeManager.hasNext()) episodeManager.playNext();
-            };
-            handler.postDelayed(pendingOutroSkip, 5000);
+            episodeManager.playNext();
             return;
         }
+        if (cur < skipAt) return;
         boolean movie = parentGuid == null || parentGuid.isEmpty();
         if (movie || (episodeManager != null && episodeManager.isLastEpisode())) {
             outroSkipped = true;
