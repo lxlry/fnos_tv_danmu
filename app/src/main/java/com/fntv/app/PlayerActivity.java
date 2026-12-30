@@ -142,6 +142,8 @@ public class PlayerActivity extends AppCompatActivity {
     private Button btnRestart;
     private final Runnable hideResumePromptR = () -> hideResumePrompt(true);
     private long lastProgressMs;
+    /** 出错重试或换源前记下的进度，就绪后接回去。 */
+    private long recoverPosMs;
     private long lastSaveUptime;
     private long lastSavedTs = -1;
     private boolean saveLoopStarted;
@@ -402,6 +404,7 @@ public class PlayerActivity extends AppCompatActivity {
             @Override public void onSwitchEpisode(String guid, String title, int episodeNumber) {
                 saveProgress(true);
                 lastProgressMs = 0;
+                recoverPosMs = 0;
                 progressHeld = true;
                 switchingEpisode = true;
                 introSkipped = false;
@@ -948,6 +951,7 @@ public class PlayerActivity extends AppCompatActivity {
                     if (danmuManager != null) danmuManager.setHoldStatus(false);
                     // 先套用字幕和记住的音轨，再续播 seek，避免选轨把进度打回开头
                     boolean resumedNow = restoreTracksThenResume();
+                    restoreKeptPlaybackPosition();
                     ensureSaveLoop(); updateTime();
                     if (firstReady) { scheduleInitialSave(); showCtrl(true); focusEntrySeekBar(); firstReady = false; }
                     if (resumedNow) offerResumeRestart();
@@ -1010,6 +1014,7 @@ public class PlayerActivity extends AppCompatActivity {
         playerRetry = 0;
         playInfoAuthRetried = false;
         hwDecoderFallbackTried = false;
+        recoverPosMs = 0;
         handler.removeCallbacks(retryPlayInfoR);
         handler.removeCallbacks(retryStreamR);
         handler.removeCallbacks(retryOnlineR);
@@ -1168,6 +1173,7 @@ public class PlayerActivity extends AppCompatActivity {
             tc = tc.getCause();
         }
         Log.e(TAG, sb2.toString());
+        rememberRecoverPosition();
         if (!software) {
             if (!hwDecoderFallbackTried && e != null && e.getMessage() != null
                     && (e.getMessage().contains("MediaCodecVideoRenderer")
@@ -1178,27 +1184,31 @@ public class PlayerActivity extends AppCompatActivity {
                 handler.post(this::recreatePlayerWithSwDecoder);
                 return;
             }
-            int code = OkHttpExoDataSource.lastResponseCode;
-            if (code == 200 && !useHls && cloudStreamManager != null && cloudStreamManager.hasDirectUrl()) {
-                useHls = true;
-                Log.d(TAG, "响应200，切换到HLS");
-                switchMediaSource(true);
-                return;
-            } else if (code == 206 && useHls && cloudStreamManager != null && cloudStreamManager.hasDirectUrl()) {
-                useHls = false;
-                Log.d(TAG, "响应206，切换到渐进式");
-                switchMediaSource(false);
-                return;
-            } else if (cloudStreamManager != null && cloudStreamManager.hasDirectUrl() && useHls) {
-                useHls = false;
-                Log.d(TAG, "非200/206响应码(" + code + ")，切换到渐进式");
-                switchMediaSource(false);
-                return;
+            // 超时和断流先按原方式重试，保留进度。HLS/渐进式互切只留给响应码确实对不上的情况。
+            if (!isTransientPlaybackError(e)) {
+                int code = OkHttpExoDataSource.lastResponseCode;
+                if (code == 200 && !useHls && cloudStreamManager != null && cloudStreamManager.hasDirectUrl()) {
+                    useHls = true;
+                    Log.d(TAG, "响应200，切换到HLS pos=" + recoverPosMs);
+                    switchMediaSource(true);
+                    return;
+                } else if (code == 206 && useHls && cloudStreamManager != null && cloudStreamManager.hasDirectUrl()) {
+                    useHls = false;
+                    Log.d(TAG, "响应206，切换到渐进式 pos=" + recoverPosMs);
+                    switchMediaSource(false);
+                    return;
+                } else if (cloudStreamManager != null && cloudStreamManager.hasDirectUrl() && useHls
+                        && code != 200 && code != 206) {
+                    useHls = false;
+                    Log.d(TAG, "非200/206响应码(" + code + ")，切换到渐进式 pos=" + recoverPosMs);
+                    switchMediaSource(false);
+                    return;
+                }
             }
         }
         if (playerRetry < PLAYER_MAX_RETRY && player != null) {
             playerRetry++;
-            Log.w(TAG, "播放失败，重试 " + playerRetry);
+            Log.w(TAG, "播放失败，重试 " + playerRetry + " pos=" + recoverPosMs);
             if (apiManager != null) apiManager.evictIdleConnections();
             startLoading = true;
             refreshBufferingUi(Player.STATE_IDLE);
@@ -1372,6 +1382,63 @@ public class PlayerActivity extends AppCompatActivity {
             return false;
         }
         return false;
+    }
+
+    /** 出错前记下当前进度。播放器位置已经掉成 0 时，改用最近一次有效进度。 */
+    private void rememberRecoverPosition() {
+        noteProgress();
+        long pos = player != null ? Math.max(0, player.getCurrentPosition()) : 0;
+        if (pos > 1500) recoverPosMs = pos;
+        else if (lastProgressMs > 1500) recoverPosMs = lastProgressMs;
+    }
+
+    /** 换源或重试就绪后，如果进度仍落后，就接回出错前的位置。 */
+    private void restoreKeptPlaybackPosition() {
+        if (player == null || recoverPosMs <= 1500) {
+            recoverPosMs = 0;
+            return;
+        }
+        long keep = recoverPosMs;
+        recoverPosMs = 0;
+        long now = Math.max(0, player.getCurrentPosition());
+        if (now + 2500 < keep) {
+            Log.d(TAG, "恢复播放进度 keep=" + keep + " now=" + now);
+            seekToSafe(keep, true);
+        }
+        if (danmuManager != null) danmuManager.onSeekTo(keep);
+    }
+
+    /** 读超时、连接中断这类错误，应保留当前播放方式并重试。 */
+    private boolean isTransientPlaybackError(PlaybackException e) {
+        Throwable t = e;
+        while (t != null) {
+            if (t instanceof java.net.SocketTimeoutException
+                    || t instanceof java.io.InterruptedIOException
+                    || t instanceof java.net.ConnectException
+                    || t instanceof java.net.UnknownHostException
+                    || t instanceof java.net.NoRouteToHostException) {
+                return true;
+            }
+            String msg = t.getMessage();
+            if (msg != null) {
+                String m = msg.toLowerCase();
+                if (m.contains("timeout") || m.contains("timed out")
+                        || m.contains("connection reset")
+                        || m.contains("broken pipe")
+                        || m.contains("connection abort")
+                        || m.contains("failed to connect")
+                        || m.contains("unable to resolve host")
+                        || m.contains("software caused connection abort")) {
+                    return true;
+                }
+            }
+            t = t.getCause();
+        }
+        if (e == null) return false;
+        int code = e.errorCode;
+        return code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED
+                || code == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
+                || code == PlaybackException.ERROR_CODE_TIMEOUT;
     }
 
     /** 开始播放（加载到 ExoPlayer） */
@@ -1551,6 +1618,7 @@ public class PlayerActivity extends AppCompatActivity {
                     progressHeld = false;
                     if (danmuManager != null) danmuManager.setHoldStatus(false);
                     boolean resumedNow = restoreTracksThenResume();
+                    restoreKeptPlaybackPosition();
                     ensureSaveLoop();
                     updateTime();
                     applyPlaybackSpeed();
@@ -3285,11 +3353,16 @@ public class PlayerActivity extends AppCompatActivity {
 
     private void switchMediaSource(boolean toHls) {
         if (player == null || !cloudStreamManager.hasDirectUrl()) return;
+        rememberRecoverPosition();
+        final long keepPos = recoverPosMs;
         handler.post(() -> {
+            if (player == null || cloudStreamManager == null || !cloudStreamManager.hasDirectUrl()) return;
             String u = cloudStreamManager.getCloudDirectUrl();
             com.google.android.exoplayer2.source.MediaSource ms = buildMediaSource(u, toHls);
+            long start = keepPos > 1500 ? keepPos : 0;
+            Log.d(TAG, "换源续播 hls=" + toHls + " start=" + start);
             player.stop();
-            player.setMediaSource(ms);
+            player.setMediaSource(ms, start);
             player.prepare();
             player.setPlayWhenReady(true);
         });
